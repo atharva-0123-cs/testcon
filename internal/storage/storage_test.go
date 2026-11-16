@@ -9,7 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/containers/storage/pkg/reexec"
 )
+
+func TestMain(m *testing.M) {
+	reexec.Init()
+	os.Exit(m.Run())
+}
 
 func makeLayer(t *testing.T, entries map[string]string) ([]byte, string) {
 	t.Helper()
@@ -79,47 +86,41 @@ func TestPutBlobDigestMismatch(t *testing.T) {
 	}
 }
 
-func TestMountFromStateAndRemoveContainer(t *testing.T) {
+func TestContainerStorageLifecycle(t *testing.T) {
 	store := New(t.TempDir())
-	dir := store.ContainerDir("abc")
-	if err := os.MkdirAll(filepath.Join(dir, "merged"), 0o755); err != nil {
+	layer, digest := makeLayer(t, map[string]string{"hello": "world"})
+	if _, err := store.PutBlob(digest, bytes.NewReader(layer)); err != nil {
 		t.Fatal(err)
 	}
-	m := MountFromState("copy", nil, filepath.Join(dir, "upper"), filepath.Join(dir, "work"), filepath.Join(dir, "merged"), ParseMountPID(" 42 "))
-	if m.MountPID != 42 || m.Driver != "copy" {
-		t.Fatalf("unexpected mount %+v", m)
-	}
-	if err := store.RemoveContainer("abc", m); err != nil {
+	manifest := "sha256:container-manifest"
+	if _, err := store.BuildSnapshot(manifest, []string{digest}, []byte(`{"ref":"test"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("container dir still exists: %v", err)
-	}
-}
-
-func TestPrepareContainerForceCopy(t *testing.T) {
-	store := New(t.TempDir())
-	lower := filepath.Join(t.TempDir(), "rootfs")
-	if err := os.MkdirAll(lower, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(lower, "hello"), []byte("world"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	m, err := store.PrepareContainer("abc", []string{lower}, PrepareOptions{ForceCopy: true})
+	m, err := store.CreateContainer("abc", manifest, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.RemoveContainer("abc", m)
-	if m.Driver != "copy" {
-		t.Fatalf("driver = %q, want copy", m.Driver)
+	if m.Driver == "" || m.Rootfs == "" {
+		t.Fatalf("unexpected mount %+v", m)
 	}
-	data, err := os.ReadFile(filepath.Join(m.Merged, "hello"))
+	data, err := os.ReadFile(filepath.Join(m.Rootfs, "hello"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(data) != "world" {
 		t.Fatalf("hello = %q, want world", data)
+	}
+	if err := os.WriteFile(filepath.Join(m.Rootfs, "new"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RemoveContainer("abc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(m.Rootfs); !os.IsNotExist(err) {
+		t.Fatalf("container rootfs still exists: %v", err)
+	}
+	if err := store.RemoveContainer("abc"); err != nil {
+		t.Fatalf("second remove: %v", err)
 	}
 }
 

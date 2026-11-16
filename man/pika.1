@@ -1,0 +1,463 @@
+.TH PIKA 1 "November 2026" "pika 0.1.0" "User Commands"
+.SH NAME
+pika \- a small daemonless container manager
+.SH SYNOPSIS
+.B pika
+.I command
+.RI [ options ]
+.RI [ arguments ]
+.SH DESCRIPTION
+.B pika
+is a small, daemonless container manager. It owns image and container state,
+storage, lifecycle, networking profiles, and observability, while delegating
+container execution to
+.BR crun (1)
+and detached monitoring to
+.BR conmon (1).
+There is no manager daemon. Detached containers are kept alive by their
+.B conmon
+process; restart policies and health checks use a short-lived hidden
+.B __supervise
+helper.
+.PP
+Pika supports rootless and rootful operation. Rootless containers use user
+namespaces, rootless pasta networking, and containers/storage vfs layers with a
+private full rootfs copy. Rootful containers use overlay container layers and a
+reduced capability set,
+.B no_new_privs
+and a default seccomp denylist.
+.SH COMMANDS
+.SS Container lifecycle
+.TP
+.B pika run \fR[\fIoptions\fR] \fIIMAGE\fR [\fICOMMAND\fR [\fIARGS\fR...]]
+Create and run a container. Use
+.B \-\-rootfs
+.I DIR
+to run an existing rootfs instead of an image.
+.TP
+.B pika create \fR[\fIoptions\fR] \fIIMAGE\fR [\fICOMMAND\fR [\fIARGS\fR...]]
+Create a container without starting it.
+.TP
+.B pika start \fIID\fR
+Start a created or stopped container.
+.TP
+.B pika restart \fIID\fR
+Restart a container.
+.TP
+.B pika stop \fR[\fB\-t\fR \fISECONDS\fR] \fIID\fR
+Stop a container, sending SIGKILL after the timeout.
+.TP
+.B pika kill \fR[\fB\-s\fR \fISIGNAL\fR] \fIID\fR
+Send a signal to a running container. The default is SIGKILL.
+.TP
+.B pika rm \fR[\fB\-f\fR] \fIID\fR
+Remove a container. Use
+.B \-f
+to stop a running container first.
+.TP
+.B pika ps \fR[\fB\-a\fR]
+List containers. By default only running containers are shown; use
+.B \-a
+or
+.B \-\-all
+to include stopped containers.
+.TP
+.B pika list \fR[\fB\-a\fR]
+Alias for
+.BR "pika ps" .
+.TP
+.B pika logs \fR[\fB\-f\fR] \fIID\fR
+Print container logs. Use
+.B \-f
+or
+.B \-\-follow
+to follow output.
+.TP
+.B pika attach \fR[\fB\-i\fR] \fIID\fR
+Attach to a running container's stdio. Use
+.B \-i
+or
+.B \-\-stdin
+to forward stdin.
+.TP
+.B pika exec \fR[\fB\-it\fR] \fIID\fR \-\- \fICOMMAND\fR [\fIARGS\fR...]
+Execute a command in a running container.
+.TP
+.B pika inspect \fR[\fB\-f\fR \fITEMPLATE\fR] \fIID\fR
+Print container state, configuration, cgroup data, and OCI runtime state as
+JSON. The template functions
+.BR json ,
+.BR join ,
+.B lower
+and
+.B upper
+are available.
+.TP
+.B pika stats \fR[\fB\-\-no\-stream\fR] [\fIID\fR...]
+Show cgroup v2 CPU, memory, and pid statistics. By default statistics stream
+every two seconds.
+.TP
+.B pika generate systemd \fR[\fB\-\-name\fR] [\fB\-\-files\fR] \fIID\fR...
+Generate a systemd unit for an existing container.
+.SS Noun-first container aliases
+The following commands are aliases for the lifecycle commands above:
+.PP
+.nf
+pika container run [options] IMAGE [COMMAND [ARGS...]]
+pika container create [options] IMAGE [COMMAND [ARGS...]]
+pika container ps|ls|list [-a]
+pika container inspect [-f TEMPLATE] ID
+pika container start ID
+pika container restart ID
+pika container stop [-t SECONDS] ID
+pika container kill [-s SIGNAL] ID
+pika container rm [-f] ID
+pika container logs [-f] ID
+pika container exec [-it] ID -- COMMAND [ARGS...]
+pika container attach [-i] ID
+pika container stats [--no-stream] [ID...]
+.fi
+.SS Images
+.TP
+.B pika pull \fR[\fB\-f\fR] \fIIMAGE\fR
+Pull an image from a registry. Use
+.B \-f
+to force a fresh pull.
+.TP
+.B pika images \fR[\fBls\fR|\fBlist\fR]
+List images using repository, tag, image ID, age, and size columns.
+.TP
+.B pika image ls
+Alias for
+.BR "pika images" .
+.TP
+.B pika image list
+Alias for
+.BR "pika images" .
+.TP
+.B pika image inspect \fIIMAGE\fR
+Print image metadata as JSON. The image may be a reference, full digest, or
+unique digest prefix.
+.TP
+.B pika image pull \fR[\fB\-f\fR] \fIIMAGE\fR
+Alias for
+.BR "pika pull" .
+.TP
+.B pika image rm \fR[\fB\-f\fR] \fIIMAGE\fR...
+Alias for
+.BR "pika rmi" .
+.TP
+.B pika image import \fITARBALL\fR [\fINAME\fR]
+Alias for
+.BR "pika import" .
+.TP
+.B pika image remove \fR[\fB\-f\fR] \fIIMAGE\fR...
+Alias for
+.BR "pika rmi" .
+.TP
+.B pika image prune \fR[\fB\-a\fR]
+Remove unreferenced storage layers, legacy snapshots, and blobs. Use
+.B \-a
+to also remove image references unused by containers.
+.TP
+.B pika rmi \fR[\fB\-f\fR] \fIIMAGE\fR...
+Remove images and prune unreferenced data.
+.TP
+.B pika import \fITARBALL\fR [\fINAME\fR]
+Import an image from a local tarball.
+.SS Volumes
+.TP
+.B pika volume create \fINAME\fR
+Create a named volume.
+.TP
+.B pika volume ls
+List named volumes.
+.TP
+.B pika volume inspect \fINAME\fR
+Print volume metadata as JSON.
+.TP
+.B pika volume rm \fR[\fB\-f\fR] \fINAME\fR...
+Remove named volumes. Volumes in use by a container are refused.
+.SS Networks
+.TP
+.B pika network create \fR[\fB\-\-dns\fR \fIIP\fR] \fINAME\fR
+Create a rootless pasta network profile.
+.TP
+.B pika network ls
+List networks, including the built-in
+.BR bridge .
+.TP
+.B pika network inspect \fINAME\fR
+Print network metadata as JSON.
+.TP
+.B pika network rm \fR[\fB\-f\fR] \fINAME\fR...
+Remove a user-defined network. The built-in bridge network cannot be removed.
+.SS Observability and miscellaneous
+.TP
+.B pika events \fR[\fB\-\-since\fR \fIVALUE\fR] [\fB\-\-until\fR \fIVALUE\fR] [\fB\-\-follow\fR]
+Read the JSON-lines lifecycle event log. Values are Go durations or timestamps.
+.TP
+.B pika version
+Print the Pika version.
+.TP
+.B pika help
+Print command usage.
+.SH OPTIONS
+The following options are shared by
+.B run
+and
+.BR create .
+.TP
+.B \-\-rootfs \fIDIR\fR
+Use an existing root filesystem instead of an image.
+.TP
+.B \-\-name \fINAME\fR
+Set the container name. Names must be unique.
+.TP
+.B \-\-hostname \fINAME\fR
+Set the UTS hostname.
+.TP
+.B \-\-memory \fISIZE\fR
+Set the memory limit. Accepts values such as
+.BR 64m ,
+.BR 1g ,
+or bytes.
+.TP
+.B \-\-memory\-swap \fISIZE\fR
+Set the memory plus swap limit. A value of 0 disables swap.
+.TP
+.B \-\-cpus \fIFLOAT\fR
+Set the CPU quota. For example,
+.B 0.5
+is half a CPU.
+.TP
+.B \-\-cpu\-shares \fIN\fR
+Set the relative CPU weight.
+.TP
+.B \-\-pids\-limit \fIN\fR
+Set the maximum number of processes.
+.TP
+.B \-\-mount \fISRC\fR:\fIDST\fR[:\fBro\fR]
+Add a bind mount. May be repeated.
+.TP
+.B \-v, \-\-volume \fISRC\fR:\fIDST\fR[:\fBro\fR]
+Add a named volume or bind mount. May be repeated. Sources beginning with
+.B /
+or
+.B .
+are bind mounts; other sources are named volumes.
+.TP
+.B \-\-network \fINAME\fR
+Use a named rootless network profile. Implies bridge networking.
+.TP
+.B \-p, \-\-publish \fISPEC\fR
+Publish a port as
+.IR [hostIP:]hostPort:containerPort[/tcp|/udp] .
+Requires rootless bridge networking.
+.TP
+.B \-\-dns \fIIP\fR
+Add a nameserver. May be repeated.
+.TP
+.B \-\-restart \fIPOLICY\fR
+Set a restart policy:
+.BR no ,
+.BR always ,
+.BR unless\-stopped ,
+or
+.BR on\-failure[:\fImax\fR] .
+.TP
+.B \-\-health\-cmd \fICOMMAND\fR
+Run a command health check via
+.BR "/bin/sh \-c" .
+.TP
+.B \-\-health\-interval \fISECONDS\fR
+Set the health check interval.
+.TP
+.B \-\-health\-timeout \fISECONDS\fR
+Set the health check timeout.
+.TP
+.B \-\-health\-retries \fIN\fR
+Set the number of failures before reporting unhealthy.
+.TP
+.B \-\-health\-start\-period \fISECONDS\fR
+Set the health check grace period.
+.TP
+.B \-\-no\-healthcheck
+Suppress a supplied health check command.
+.TP
+.B \-e, \-\-env \fIKEY\fR=\fIVALUE\fR
+Set an environment variable. May be repeated.
+.TP
+.B \-\-user \fIUID\fR[:\fIGID\fR]
+Run as a numeric user inside the container.
+.TP
+.B \-\-cap\-add \fICAP\fR
+Add a capability. May be repeated; use
+.B ALL
+for all capabilities.
+.TP
+.B \-\-cap\-drop \fICAP\fR
+Drop a capability. May be repeated; use
+.B ALL
+for all capabilities.
+.TP
+.B \-\-security\-opt \fIOPT\fR
+Set a security option. Currently
+.B seccomp=unconfined
+is supported.
+.TP
+.B \-\-oom\-score\-adj \fIN\fR
+Set the OOM killer score adjustment.
+.TP
+.B \-\-uidmap \fICONTAINER\fR:\fIHOST\fR:\fISIZE\fR
+Add a UID mapping. May be repeated.
+.TP
+.B \-\-gidmap \fICONTAINER\fR:\fIHOST\fR:\fISIZE\fR
+Add a GID mapping. May be repeated.
+.TP
+.B \-\-cgroup\-manager \fIMANAGER\fR
+Use
+.BR auto ,
+.BR cgroupfs ,
+or
+.BR systemd .
+.TP
+.B \-\-net \fIMODE\fR
+Use
+.BR none ,
+.BR host ,
+or
+.BR bridge .
+Bridge networking is rootless-only.
+.TP
+.B \-\-rootless
+Run in rootless mode.
+.TP
+.B \-t, \-\-tty
+Allocate a pseudo-terminal.
+.TP
+.B \-i, \-\-interactive
+Keep stdin attached.
+.TP
+.B \-d, \-\-detach
+Run in the background.
+.TP
+.B \-\-rm
+Remove a foreground container when it exits. Cannot be combined with
+.B \-\-detach
+or a restart policy.
+.TP
+.B \-\-read\-only
+Make the container root filesystem read-only.
+.TP
+.B \-\-stop\-timeout \fISECONDS\fR
+Set the graceful stop budget. The default is 10 seconds.
+.SH ENVIRONMENT
+.TP
+.B PIKA_ROOT
+Override the runtime state root.
+.TP
+.B PIKA_STORAGE_ROOT
+Override the persistent storage root.
+.TP
+.B PIKA_STORAGE_RUN_ROOT
+Override the containers/storage runtime root.
+.TP
+.B PIKA_STORAGE_DRIVER
+Override the containers/storage graph driver.
+.TP
+.B PIKA_CRUN
+Select the crun executable.
+.TP
+.B PIKA_CONMON
+Select the conmon executable.
+.TP
+.B PIKA_PASTA
+Select the pasta executable for rootless bridge networking.
+.SH FILES
+.TP
+.I /run/pika
+Rootful runtime state and events.
+.TP
+.I /var/lib/pika/storage
+Rootful image, snapshot, container, and volume storage.
+.TP
+.I $XDG_RUNTIME_DIR/pika
+Rootless runtime state, falling back to
+.IR /tmp/pika\-UID .
+.TP
+.I $XDG_DATA_HOME/pika/storage
+Rootless storage, falling back to
+.IR ~/.local/share/pika/storage .
+.TP
+.I <state-root>/events.jsonl
+JSON-lines lifecycle event log.
+.TP
+.I <state-root>/<id>/container.log
+Detached container log.
+.PP
+Do not use
+.B sudo
+to inspect rootless containers. Rootless and rootful use separate state and
+storage trees.
+.SH EXAMPLES
+Pull and run an image:
+.PP
+.nf
+pika pull alpine:3.20
+pika run --rm --net none alpine:3.20 -- sh -c 'echo hello'
+.fi
+.PP
+Manage a detached container:
+.PP
+.nf
+pika run -d --name web --net bridge -p 8080:80 busybox:latest httpd -f -p 80
+pika container ps
+pika container logs -f web
+pika container exec -it web -- sh
+pika container stop web
+pika container rm web
+.fi
+.PP
+Use named volumes and networks:
+.PP
+.nf
+pika volume create appdata
+pika run --rm -v appdata:/data alpine:3.20 -- sh -c 'echo hello > /data/note'
+pika network create --dns 1.1.1.1 dev
+pika run --rm --network dev alpine:3.20 -- cat /etc/resolv.conf
+pika network rm dev
+.fi
+.PP
+Inspect and monitor:
+.PP
+.nf
+pika ps -a
+pika stats --no-stream
+pika inspect --format '{{.State.Status}} {{.State.Health}}' web
+pika events --since 10m
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime or operational error.
+.TP
+.B 2
+Invalid command-line usage.
+.PP
+For
+.BR exec ,
+the command's exit status is returned where available.
+.SH SEE ALSO
+.BR crun (1),
+.BR conmon (1),
+.BR podman (1),
+.BR systemd (1)
+.PP
+The full reference is in
+.I DOCS.md
+and the quick start is in
+.IR README.md .

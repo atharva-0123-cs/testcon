@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atharva/pika/internal/spec"
 	"github.com/atharva/pika/internal/state"
@@ -187,7 +188,13 @@ func TestUsageDocumentsImplementedCommands(t *testing.T) {
 		"pika inspect [-f TEMPLATE] ID",
 		"pika kill [-s SIGNAL] ID",
 		"pika rmi [-f] IMAGE",
+		"pika container ps|ls|list [-a]",
+		"pika container inspect [-f TEMPLATE] ID",
+		"pika container attach [-i] ID",
+		"pika image ls|list",
 		"pika image inspect IMAGE",
+		"pika image pull [-f] IMAGE",
+		"pika image rm|remove [-f] IMAGE...",
 		"pika image prune [-a]",
 		"pika help",
 		"--rootfs PATH",
@@ -200,5 +207,85 @@ func TestUsageDocumentsImplementedCommands(t *testing.T) {
 	}
 	if strings.Contains(out, "show all images") {
 		t.Error("usage still advertises unsupported images -a")
+	}
+}
+
+func TestContainerUsageDocumentsSubcommands(t *testing.T) {
+	var b strings.Builder
+	containerUsage(&b)
+	out := b.String()
+	for _, want := range []string{
+		"Manage containers",
+		"pika container [command]",
+		"Available Commands:",
+		"attach      Attach to a running container",
+		"create      Create but do not start a container",
+		"exec        Run a process in a running container",
+		"inspect     Display the configuration of a container",
+		"kill        Kill one or more running containers",
+		"list        List containers",
+		"logs        Fetch the logs",
+		"ps          List containers",
+		"restart     Restart one or more containers",
+		"rm          Remove one or more containers",
+		"run         Run a command in a new container",
+		"start       Start one or more containers",
+		"stats       Display a live stream",
+		"stop        Stop one or more containers",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("container usage missing %q", want)
+		}
+	}
+}
+
+func TestImageUsageDocumentsSubcommands(t *testing.T) {
+	var b strings.Builder
+	imageUsage(&b)
+	out := b.String()
+	for _, want := range []string{
+		"Manage images",
+		"pika image [command]",
+		"Available Commands:",
+		"import      Import a tarball",
+		"inspect     Display the configuration of an image",
+		"list        List images in local storage",
+		"prune       Remove unused images",
+		"pull        Pull an image from a registry",
+		"rm          Remove one or more images",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("image usage missing %q", want)
+		}
+	}
+}
+
+func TestImageDisplayFormatting(t *testing.T) {
+	cases := []struct {
+		ref, repo, tag, full string
+	}{
+		{"alpine:3.20", "docker.io/library/alpine", "3.20", "docker.io/library/alpine:3.20"},
+		{"alpine", "docker.io/library/alpine", "latest", "docker.io/library/alpine:latest"},
+		{"ghcr.io/foo/bar:v1", "ghcr.io/foo/bar", "v1", "ghcr.io/foo/bar:v1"},
+		{"localhost/import/demo", "localhost/import/demo", "latest", "localhost/import/demo:latest"},
+		{"registry.example.com/a/b@sha256:abc", "registry.example.com/a/b", "<none>", "registry.example.com/a/b"},
+	}
+	for _, c := range cases {
+		repo, tag := imageRefParts(c.ref)
+		if repo != c.repo || tag != c.tag {
+			t.Errorf("imageRefParts(%q) = %q %q, want %q %q", c.ref, repo, tag, c.repo, c.tag)
+		}
+		if got := formatImageRef(c.ref); got != c.full {
+			t.Errorf("formatImageRef(%q) = %q, want %q", c.ref, got, c.full)
+		}
+	}
+	if got := shortImageID("sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e"); got != "c64c687cbea9" {
+		t.Errorf("shortImageID = %q", got)
+	}
+	if got := formatSize(3630321); got != "3.63 MB" {
+		t.Errorf("formatSize = %q", got)
+	}
+	if got := formatAge(time.Now().Add(-14 * 24 * time.Hour)); got != "2 weeks ago" {
+		t.Errorf("formatAge = %q", got)
 	}
 }

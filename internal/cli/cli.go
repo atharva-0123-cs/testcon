@@ -90,67 +90,7 @@ func (m *mountList) Set(v string) error {
 
 // Run dispatches a normal CLI invocation.
 func Run(args []string) int {
-	if len(args) == 0 {
-		usage(os.Stderr)
-		return 2
-	}
-	cmd, rest := args[0], args[1:]
-	switch cmd {
-	case "run":
-		return cmdRun(rest)
-	case "create":
-		return cmdCreate(rest)
-	case "start":
-		return cmdStart(rest)
-	case "restart":
-		return cmdRestart(rest)
-	case "ps", "list":
-		return cmdPS(rest)
-	case "logs":
-		return cmdLogs(rest)
-	case "inspect":
-		return cmdInspect(rest)
-	case "stop":
-		return cmdStop(rest)
-	case "kill":
-		return cmdKill(rest)
-	case "rm", "remove":
-		return cmdRm(rest)
-	case "exec":
-		return cmdExec(rest)
-	case "pull":
-		return cmdPull(rest)
-	case "images":
-		return cmdImages(rest)
-	case "rmi":
-		return cmdRmi(rest)
-	case "import":
-		return cmdImport(rest)
-	case "volume":
-		return cmdVolume(rest)
-	case "network":
-		return cmdNetwork(rest)
-	case "stats":
-		return cmdStats(rest)
-	case "events":
-		return cmdEvents(rest)
-	case "generate":
-		return cmdGenerate(rest)
-	case "image":
-		return cmdImage(rest)
-	case "__supervise":
-		return cmdSupervise(rest)
-	case "version":
-		fmt.Println("pika version", Version)
-		return 0
-	case "help", "--help", "-h":
-		usage(os.Stdout)
-		return 0
-	default:
-		fmt.Fprintf(os.Stderr, "pika: unknown command %q\n\n", cmd)
-		usage(os.Stderr)
-		return 2
-	}
+	return runCLI(args)
 }
 
 func usage(w io.Writer) {
@@ -171,11 +111,27 @@ Usage:
   pika kill [-s SIGNAL] ID
   pika rm [-f] ID
   pika exec [-it] ID -- COMMAND [ARGS...]
+  pika container run [options] IMAGE [COMMAND [ARGS...]]
+  pika container create [options] IMAGE [COMMAND [ARGS...]]
+  pika container ps|ls|list [-a]
+  pika container inspect [-f TEMPLATE] ID
+  pika container start ID
+  pika container restart ID
+  pika container stop [-t SECONDS] ID
+  pika container kill [-s SIGNAL] ID
+  pika container rm [-f] ID
+  pika container logs [-f] ID
+  pika container exec [-it] ID -- COMMAND [ARGS...]
+  pika container attach [-i] ID
+  pika container stats [--no-stream] [ID...]
   pika pull [-f] IMAGE
-  pika images
-  pika image ls
+  pika images [ls|list]
+  pika image ls|list
   pika image inspect IMAGE
+  pika image pull [-f] IMAGE
+  pika image rm|remove [-f] IMAGE...
   pika image prune [-a]
+  pika image import TARBALL [NAME]
   pika rmi [-f] IMAGE
   pika import TARBALL [NAME]
   pika volume create NAME
@@ -558,12 +514,12 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 		return nil, "", err
 	}
 	success := false
-	var storageMount *storage.Mount
+	var storageMount *storage.ContainerMount
 	store := storage.New(storage.DefaultRoot())
 	defer func() {
 		if !success {
 			if storageMount != nil {
-				_ = store.RemoveContainer(id, storageMount)
+				_ = store.RemoveContainer(id)
 			}
 			os.RemoveAll(dir)
 		}
@@ -587,23 +543,26 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 		if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
 			cmdArgs = cmdArgs[1:]
 		}
-		meta, err = image.Get(imageRef)
+		meta, err = image.Resolve(imageRef)
 		if err != nil {
+			if !errors.Is(err, image.ErrNotFound) || image.IsID(imageRef) {
+				return nil, "", err
+			}
 			meta, err = image.Pull(imageRef, false, os.Stderr)
 			if err != nil {
 				return nil, "", err
 			}
 		}
+		imageRef = meta.Ref
 		if user == "" && meta.User != "" {
 			user = meta.User
 		}
-		forceCopy := rootless && userNeedsMappedIDs(user)
-		mount, err := store.PrepareContainer(id, []string{meta.Rootfs}, storage.PrepareOptions{ForceCopy: forceCopy})
+		mount, err := store.CreateContainer(id, meta.Digest, len(o.uidMaps) > 0)
 		if err != nil {
 			return nil, "", fmt.Errorf("prepare container storage: %w", err)
 		}
 		storageMount = mount
-		rootfs = mount.Merged
+		rootfs = mount.Rootfs
 		env = append(env, meta.Env...)
 		if cwd == "/" && meta.WorkingDir != "" {
 			cwd = meta.WorkingDir
@@ -850,12 +809,7 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 	if storageMount != nil {
 		st.StorageRoot = store.Root
 		st.StorageDriver = storageMount.Driver
-		st.UpperDir = storageMount.Upper
-		st.WorkDir = storageMount.Work
-		st.Merged = storageMount.Merged
-		st.LowerDirs = storageMount.Lower
 		st.Snapshot = meta.Snapshot
-		st.MountPid = storageMount.MountPID
 	}
 	if err := state.Save(dir, st); err != nil {
 		return nil, "", err
@@ -1189,15 +1143,14 @@ func pastaProcess(pid int, pidfile string) bool {
 }
 
 func cleanupStorage(st *state.State) error {
-	if st == nil || (st.StorageRoot == "" && st.Merged == "") {
+	if st == nil {
 		return nil
 	}
 	root := st.StorageRoot
 	if root == "" {
 		root = storage.DefaultRoot()
 	}
-	m := storage.MountFromState(st.StorageDriver, st.LowerDirs, st.UpperDir, st.WorkDir, st.Merged, st.MountPid)
-	return storage.New(root).RemoveContainer(st.ID, m)
+	return storage.New(root).RemoveContainer(st.ID)
 }
 
 func readPID(path string) int {
@@ -1236,24 +1189,57 @@ func cmdPS(args []string) int {
 		return 1
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "CONTAINER ID\tNAME\tSTATUS\tPID\tCREATED\tIMAGE")
+	fmt.Fprintln(w, "CONTAINER ID\tIMAGE\tCOMMAND\tCREATED\tSTATUS\tPORTS\tNAMES")
 	for _, st := range list {
 		if !*all && st.Status != state.StatusRunning {
 			continue
 		}
-		image := "-"
-		if c, err := spec.Load(state.Dir(root, st.ID)); err == nil && c.Image != "" {
-			image = c.Image
+		imageRef := "-"
+		command := "-"
+		ports := ""
+		created := st.Created
+		if c, err := spec.Load(state.Dir(root, st.ID)); err == nil {
+			if c.Image != "" {
+				imageRef = formatImageRef(c.Image)
+			}
+			if len(c.Args) > 0 {
+				command = strings.Join(c.Args, " ")
+			}
+			ports = formatPorts(c.Ports)
+			if !c.Created.IsZero() {
+				created = c.Created
+			}
 		}
-		status := st.Status
-		if st.Status == state.StatusRunning && st.Health != "" && st.Health != "none" {
-			status += " (" + st.Health + ")"
-		}
-		created := st.Created.Format("2006-01-02 15:04:05")
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", shortID(st.ID), st.Name, status, st.InitPid, created, image)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			shortID(st.ID), imageRef, command, formatAge(created), containerStatus(st), ports, st.Name)
 	}
 	w.Flush()
 	return 0
+}
+
+func containerStatus(st *state.State) string {
+	switch st.Status {
+	case state.StatusRunning:
+		started := st.Started
+		if started.IsZero() {
+			started = st.Created
+		}
+		status := "Up " + formatUptime(started)
+		if st.Health != "" && st.Health != "none" {
+			status += " (" + st.Health + ")"
+		}
+		return status
+	case state.StatusCreated:
+		return "Created"
+	case state.StatusStopped:
+		finished := st.Finished
+		if finished.IsZero() {
+			finished = st.Created
+		}
+		return fmt.Sprintf("Exited (%d) %s", st.ExitCode, formatAge(finished))
+	default:
+		return st.Status
+	}
 }
 
 func shortID(id string) string {
@@ -1680,20 +1666,26 @@ func cmdRmi(args []string) int {
 	root := state.DefaultRoot()
 	code := 0
 	for _, ref := range fs.Args() {
-		if id := imageUser(root, ref); id != "" {
-			fmt.Fprintf(os.Stderr, "pika: image %q is in use by container %s\n", ref, id)
-			code = 1
-			continue
-		}
-		if err := image.Remove(ref); err != nil {
-			if *force && strings.Contains(err.Error(), "no such image") {
+		m, err := image.Resolve(ref)
+		if err != nil {
+			if *force && errors.Is(err, image.ErrNotFound) {
 				continue
 			}
 			fmt.Fprintf(os.Stderr, "pika: %v\n", err)
 			code = 1
 			continue
 		}
-		fmt.Println(ref)
+		if id := imageUser(root, m.Ref); id != "" {
+			fmt.Fprintf(os.Stderr, "pika: image %q is in use by container %s\n", m.Ref, id)
+			code = 1
+			continue
+		}
+		if err := image.Remove(m.Ref); err != nil {
+			fmt.Fprintf(os.Stderr, "pika: %v\n", err)
+			code = 1
+			continue
+		}
+		fmt.Println(m.Ref)
 	}
 	if code == 0 {
 		_ = image.Prune()
@@ -1718,6 +1710,9 @@ func imageUser(root, ref string) string {
 		if c.Image == ref || c.Image == m.Ref {
 			return st.ID
 		}
+		if cm, err := image.Resolve(c.Image); err == nil && cm.Ref == m.Ref {
+			return st.ID
+		}
 	}
 	return ""
 }
@@ -1727,7 +1722,7 @@ func cmdImages(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 0 {
+	if fs.NArg() > 0 && (fs.NArg() != 1 || (fs.Arg(0) != "ls" && fs.Arg(0) != "list")) {
 		fs.Usage()
 		return 2
 	}
@@ -1737,19 +1732,13 @@ func cmdImages(args []string) int {
 		return 1
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "REFERENCE\tDIGEST\tROOTFS\tSIZE\tCREATED")
+	fmt.Fprintln(w, "REPOSITORY\tTAG\tIMAGE ID\tCREATED\tSIZE")
 	for _, m := range list {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", m.Ref, shortDigest(m.Digest), m.Rootfs, humanBytes(uint64(m.Size)), formatImageCreated(m))
+		repository, tag := imageRefParts(m.Ref)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", repository, tag, shortImageID(m.Digest), formatAge(m.Created), formatSize(m.Size))
 	}
 	w.Flush()
 	return 0
-}
-
-func shortDigest(d string) string {
-	if len(d) > 19 {
-		return d[:19]
-	}
-	return d
 }
 
 func cmdVolume(args []string) int {

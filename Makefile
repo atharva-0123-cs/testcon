@@ -21,10 +21,10 @@ vet:
 	$(GO) vet ./...
 
 integration: build
-	./test/integration/run.sh
+	python3 ./test/integration/run.py
 
 rootless-integration: build
-	./test/integration/rootless.sh
+	python3 ./test/integration/rootless.py
 
 check: vet test build
 

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -195,7 +196,7 @@ func Pull(ref string, force bool, out io.Writer) (*Meta, error) {
 		return nil, err
 	}
 	m.Rootfs = rootfs
-	m.Snapshot = filepath.Dir(rootfs)
+	m.Snapshot = ""
 
 	if err := writeImageMeta(store, m); err != nil {
 		return nil, err
@@ -245,7 +246,7 @@ func Import(tarPath, name string, out io.Writer) (*Meta, error) {
 		return nil, err
 	}
 	m.Rootfs = rootfs
-	m.Snapshot = filepath.Dir(rootfs)
+	m.Snapshot = ""
 	if err := writeImageMeta(store, m); err != nil {
 		return nil, err
 	}
@@ -261,11 +262,38 @@ func findImage(ref string) (*Meta, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(m.Rootfs); err != nil {
-		return nil, fmt.Errorf("image %q rootfs: %w", ref, err)
+	if err := ensureImage(store, m); err != nil {
+		return nil, err
 	}
 	enrichMeta(store, m)
 	return m, nil
+}
+
+// ensureImage makes sure an image is present in containers/storage and points
+// m.Rootfs at its mounted rootfs. Images created by older Pika versions are
+// imported from their layer blobs, falling back to their extracted snapshot.
+func ensureImage(store *storage.Store, m *Meta) error {
+	if m.Digest == "" {
+		return fmt.Errorf("image %q has no digest", m.Ref)
+	}
+	if rootfs, err := store.ImageRootfs(m.Digest); err == nil {
+		m.Rootfs = rootfs
+		return nil
+	}
+	metaJSON, _ := json.Marshal(m)
+	if rootfs, err := store.BuildSnapshot(m.Digest, m.Layers, metaJSON); err == nil {
+		m.Rootfs = rootfs
+		return nil
+	}
+	if m.Rootfs != "" {
+		if st, err := os.Stat(m.Rootfs); err == nil && st.IsDir() {
+			if rootfs, err := store.BuildSnapshotFromDir(m.Digest, m.Ref, metaJSON, m.Rootfs); err == nil {
+				m.Rootfs = rootfs
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("image %q rootfs is unavailable", m.Ref)
 }
 
 func enrichMeta(store *storage.Store, m *Meta) {
@@ -294,6 +322,57 @@ func Get(ref string) (*Meta, error) {
 	return findImage(ref)
 }
 
+// ErrNotFound reports that no image matches a reference or ID.
+var ErrNotFound = errors.New("no such image")
+
+// IsID reports whether ref looks like a full or truncated image digest.
+func IsID(ref string) bool {
+	ref = strings.TrimPrefix(strings.TrimSpace(ref), "sha256:")
+	if ref == "" {
+		return false
+	}
+	for _, r := range ref {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// Resolve finds an image by reference, full digest, or digest prefix.
+func Resolve(ref string) (*Meta, error) {
+	if m, err := findImage(ref); err == nil {
+		return m, nil
+	}
+	prefix := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ref), "sha256:"))
+	if !IsID(prefix) {
+		return nil, fmt.Errorf("%w %q", ErrNotFound, ref)
+	}
+	list, err := List()
+	if err != nil {
+		return nil, err
+	}
+	var matches []*Meta
+	for _, m := range list {
+		digest := strings.TrimPrefix(m.Digest, "sha256:")
+		if strings.HasPrefix(digest, prefix) {
+			matches = append(matches, m)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("%w %q", ErrNotFound, ref)
+	case 1:
+		store := storage.New(storage.DefaultRoot())
+		if err := ensureImage(store, matches[0]); err != nil {
+			return nil, err
+		}
+		return matches[0], nil
+	default:
+		return nil, fmt.Errorf("image ID prefix %q is ambiguous", ref)
+	}
+}
+
 // List returns all images sorted by reference.
 func List() ([]*Meta, error) {
 	var out []*Meta
@@ -319,15 +398,28 @@ func List() ([]*Meta, error) {
 	return out, nil
 }
 
-// Remove deletes an image reference. Snapshots and blobs are left in place so
-// other references that share layers remain usable; a later prune can garbage
-// collect unreferenced data.
+// Remove deletes an image reference and its containers/storage image when no
+// other reference uses the same manifest.
 func Remove(ref string) error {
-	dir := storage.New(storage.DefaultRoot()).ImageDir(ref)
-	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+	store := storage.New(storage.DefaultRoot())
+	dir := store.ImageDir(ref)
+	m, err := loadMeta(dir)
+	if err != nil {
 		return fmt.Errorf("no such image %q", ref)
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	others, err := List()
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.Digest == m.Digest {
+			return nil
+		}
+	}
+	return store.RemoveImage(m.Digest)
 }
 
 // Prune removes snapshots and blobs that are no longer referenced by an image.
@@ -339,6 +431,7 @@ func Prune() error {
 	}
 	usedSnap := map[string]bool{}
 	usedBlobs := map[string]bool{}
+	usedImages := map[string]bool{}
 	for _, m := range metas {
 		if m.Snapshot != "" {
 			usedSnap[filepath.Base(m.Snapshot)] = true
@@ -346,6 +439,12 @@ func Prune() error {
 		for _, layer := range m.Layers {
 			usedBlobs[strings.TrimPrefix(layer, "sha256:")] = true
 		}
+		if m.Digest != "" {
+			usedImages[strings.TrimPrefix(m.Digest, "sha256:")] = true
+		}
+	}
+	if err := store.PruneImages(usedImages); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(store.SnapshotsDir())
 	if err == nil {

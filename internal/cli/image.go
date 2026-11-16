@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/atharva/pika/internal/image"
@@ -11,7 +12,8 @@ import (
 
 func cmdImage(args []string) int {
 	if len(args) == 0 {
-		imageUsage()
+		imageUsage(os.Stdout)
+		fmt.Fprintln(os.Stderr, "Error: missing command 'pika image COMMAND'")
 		return 2
 	}
 	switch args[0] {
@@ -19,29 +21,46 @@ func cmdImage(args []string) int {
 		return cmdImages(args[1:])
 	case "inspect":
 		return cmdImageInspect(args[1:])
+	case "pull":
+		return cmdPull(args[1:])
+	case "rm", "remove":
+		return cmdRmi(args[1:])
 	case "prune":
 		return cmdImagePrune(args[1:])
+	case "import":
+		return cmdImport(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "pika: unknown image command %q\n\n", args[0])
-		imageUsage()
+		imageUsage(os.Stderr)
 		return 2
 	}
 }
 
-func imageUsage() {
-	fmt.Fprint(os.Stderr, `Usage:
-  pika image ls
-  pika image inspect IMAGE
-  pika image prune [-a]
+func imageUsage(w io.Writer) {
+	fmt.Fprint(w, `Manage images
+
+Description:
+  Manage images
+
+Usage:
+  pika image [command]
+
+Available Commands:
+  import      Import a tarball to create a filesystem image
+  inspect     Display the configuration of an image
+  list        List images in local storage
+  prune       Remove unused images
+  pull        Pull an image from a registry
+  rm          Remove one or more images from local storage
 `)
 }
 
 func cmdImageInspect(args []string) int {
 	if len(args) != 1 {
-		imageUsage()
+		imageUsage(os.Stderr)
 		return 2
 	}
-	m, err := image.Get(args[0])
+	m, err := image.Resolve(args[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pika: %v\n", err)
 		return 1
@@ -59,7 +78,7 @@ func cmdImagePrune(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		imageUsage()
+		imageUsage(os.Stderr)
 		return 2
 	}
 	root := state.DefaultRoot()
@@ -85,11 +104,4 @@ func cmdImagePrune(args []string) int {
 		return 1
 	}
 	return 0
-}
-
-func formatImageCreated(m *image.Meta) string {
-	if m.Created.IsZero() {
-		return "-"
-	}
-	return m.Created.Format("2006-01-02 15:04:05")
 }

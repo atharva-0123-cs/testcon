@@ -56,12 +56,7 @@ type State struct {
 	PastaPID      int       `json:"pastaPid,omitempty"`
 	StorageDriver string    `json:"storageDriver,omitempty"`
 	StorageRoot   string    `json:"storageRoot,omitempty"`
-	UpperDir      string    `json:"upperDir,omitempty"`
-	WorkDir       string    `json:"workDir,omitempty"`
-	Merged        string    `json:"merged,omitempty"`
-	LowerDirs     []string  `json:"lowerDirs,omitempty"`
 	Snapshot      string    `json:"snapshot,omitempty"`
-	MountPid      int       `json:"mountPid,omitempty"`
 	Created       time.Time `json:"created"`
 	Started       time.Time `json:"started"`
 	Finished      time.Time `json:"finished"`

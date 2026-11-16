@@ -20,8 +20,8 @@ Implemented:
 - OCI bundle generation and `crun` execution.
 - `conmon` monitoring, logs, attach, TTY, and exit status.
 - Rootless and rootful lifecycle management.
-- Content-addressed layer storage, image snapshots, overlay or
-  `fuse-overlayfs` container storage, and named volumes.
+- `containers/storage` image and container layers (rootful overlay, rootless
+  vfs with a private full copy), legacy snapshot migration, and named volumes.
 - Rootless pasta networking, DNS forwarding, port publishing, and named network
   profiles.
 - cgroup v2 resource limits and rootless systemd/cgroupfs selection.
@@ -70,8 +70,6 @@ Optional processes:
   and health checks. It is not a global daemon.
 - `pasta` and a short-lived shell network helper prepare rootless bridge
   networking.
-- `fuse-overlayfs` is used when rootless kernel overlay mounts are unavailable.
-- `fusermount3`/`fusermount` unmount fuse-overlayfs.
 
 `pika create` starts `conmon` with a create handshake and leaves the container
 created. `pika start` asks `crun` to start it. Detached `run` starts `conmon`,
@@ -192,30 +190,37 @@ Overrides:
 
 - `PIKA_ROOT` changes the runtime state root.
 - `PIKA_STORAGE_ROOT` changes the persistent storage root.
+- `PIKA_STORAGE_RUN_ROOT` changes the `containers/storage` runtime root.
+- `PIKA_STORAGE_DRIVER` overrides the graph driver (`vfs` or `overlay`).
 - `PIKA_CRUN`, `PIKA_CONMON`, and `PIKA_PASTA` select binaries.
 
 Layout:
 
 ```text
 <storage-root>/
-├── blobs/sha256/          compressed OCI layers
-├── snapshots/sha256/      extracted read-only image snapshots
+├── blobs/sha256/          compressed OCI layers and legacy migration cache
+├── snapshots/sha256/      legacy extracted image snapshots (migrated lazily)
+├── vfs/                   containers/storage vfs image layers (rootless)
+├── overlay/               containers/storage overlay layers (rootful)
 ├── images/                image metadata
-├── containers/<id>/       upper, work, merged writable rootfs
 ├── volumes/<name>/_data   named volume data
 └── tmp/                   temporary downloads and builds
 ```
 
-Image snapshots are built by applying layers in order. OCI whiteouts are
-handled by the in-tree archive package. A container uses one of:
+Each image is one flattened `containers/storage` layer. Layers are applied in
+order with OCI whiteout handling from the in-tree archive package. Rootless
+uses the vfs driver because overlay's private mount setup needs
+`CAP_SYS_ADMIN` in the current mount namespace; rootful uses overlay and falls
+back to vfs. Existing Pika snapshots are imported lazily when first used.
 
-- kernel overlay mount with the image snapshot as `lowerdir`;
-- `fuse-overlayfs` for rootless systems that cannot mount overlay;
-- a private rootfs copy as the last resort.
+Each container is also a `containers/storage` layer:
 
-Rootless containers running as a non-root user use the copy driver because
-`fuse-overlayfs` is not safely accessible from subordinate UIDs without
-`user_allow_other`.
+- rootful overlay creates a writable child layer with the image's top layer as
+  its read-only parent, so image data is shared copy-on-write;
+- rootless vfs creates an unparented writable layer and copies the image rootfs
+  into it. Pika runs outside a user namespace, so a parented vfs layer cannot be
+  created and fuse-overlayfs cannot chown upper-layer files to subordinate IDs;
+  entrypoints such as nginx would fail with `EPERM`.
 
 Named volumes are created implicitly by `-v` and persist after container
 removal. `volume rm` refuses to remove a volume referenced by a container;
@@ -223,9 +228,10 @@ removal. `volume rm` refuses to remove a volume referenced by a container;
 created mode `0755`, so non-root container users may need the image to fix
 ownership.
 
-`rmi` removes image references, then prunes unreferenced snapshots and blobs.
-`image prune` performs the same garbage collection; `image prune -a` also
-removes image references unused by containers before pruning.
+`rmi` removes an image reference and its `containers/storage` image when no
+other reference uses the manifest. `image prune` removes unreferenced storage
+images, legacy snapshots, and blobs; `image prune -a` also removes image
+references unused by containers before pruning.
 
 ## 6. State, events, and paths
 
@@ -342,9 +348,12 @@ cover the container user. Rootless mappings are translated into the outer
 helper namespace using `/etc/subuid` and `/etc/subgid` when a helper namespace
 is used; rootful mappings are written as host IDs.
 
-Rootless containers running as a non-root user use the storage copy driver.
-Without `user_allow_other`, `fuse-overlayfs` access from subordinate UIDs is not
-reliable.
+Rootless image and container layers use the vfs driver;
+containers/storage overlay needs `CAP_SYS_ADMIN` in the current mount
+namespace. Rootless container layers are unparented full copies because Pika
+runs outside a user namespace and cannot create parented vfs layers or use
+fuse-overlayfs. Without `user_allow_other`, FUSE access from subordinate UIDs
+is also not reliable.
 
 Do not inspect rootless containers with `sudo ./bin/pika`; rootful and rootless
 have separate state and storage trees.
@@ -448,11 +457,27 @@ pika stop [-t SECONDS] ID
 pika kill [-s SIGNAL] ID
 pika rm [-f] ID
 pika exec [-it] ID -- COMMAND [ARGS...]
+pika container run [options] IMAGE [COMMAND [ARGS...]]
+pika container create [options] IMAGE [COMMAND [ARGS...]]
+pika container ps|ls|list [-a]
+pika container inspect [-f TEMPLATE] ID
+pika container start ID
+pika container restart ID
+pika container stop [-t SECONDS] ID
+pika container kill [-s SIGNAL] ID
+pika container rm [-f] ID
+pika container logs [-f] ID
+pika container exec [-it] ID -- COMMAND [ARGS...]
+pika container attach [-i] ID
+pika container stats [--no-stream] [ID...]
 pika pull [-f] IMAGE
-pika images
-pika image ls
+pika images [ls|list]
+pika image ls|list
 pika image inspect IMAGE
+pika image pull [-f] IMAGE
+pika image rm|remove [-f] IMAGE...
 pika image prune [-a]
+pika image import TARBALL [NAME]
 pika rmi [-f] IMAGE
 pika import TARBALL [NAME]
 pika volume create NAME
@@ -469,6 +494,17 @@ pika generate systemd [--name] [--files] ID...
 pika version
 pika help
 ```
+
+The `container` and `image` command groups are aliases for the existing
+top-level commands. `pika container ps` behaves like `pika ps`, and
+`pika image list` behaves like `pika images`. Running either group without a
+subcommand prints its available commands. Image listings use Podman-style
+repository, tag, image ID, age, and size columns; container listings use
+container ID, image, command, age, status, ports, and name columns.
+
+Images can be referenced by a full reference, full digest, or unique digest
+prefix in commands that accept an image, including `run`, `create`, `image
+inspect`, and `image rm`. `pika attach` is also dispatched now.
 
 Run/create options:
 
@@ -519,14 +555,15 @@ sudo make integration      # rootful integration suite
 make rootless-integration  # rootless pasta and manager suite
 ```
 
-The rootful suite has 22 cases and covers lifecycle, storage, volumes, network
+The rootful suite has 23 cases and covers lifecycle, storage, volumes, network
 definitions, stats/events/formatted inspect, restart/health, systemd generation,
-image metadata, security limits, exec, and cleanup. It skips rootless bridge
-tests.
+image metadata, security limits, exec, and cleanup. It skips the PID-1 workload
+and rootful bridge cases.
 
-The rootless suite has 15 cases and covers pasta bridge DNS, port publishing,
-non-root `--user`, named volumes and networks, stats/events, restart/health,
-image metadata, seccomp, custom mappings, rootless cgroups, and cleanup.
+The rootless suite has 16 cases and covers pasta bridge DNS, port publishing,
+non-root `--user`, root chown, named volumes and networks, stats/events,
+restart/health, image metadata, seccomp, custom mappings, rootless cgroups, and
+cleanup.
 
 Useful checks:
 
@@ -557,7 +594,6 @@ restart/health failures, inspect `supervisor.log`, `inspect` health fields, and
 | `stop` leaves the container running | workload ignores `SIGTERM` and timed out | inspect logs; use `kill`/`rm -f` |
 | State says `running` but no process exists | monitor or host failure | any `ps`/`inspect` reconciles; remove stale state with `rm -f` |
 | Volume permission denied | `_data` is owned by container root or mode `0755` | adjust ownership in the image or use a non-root mapping that can write |
-| `fuse-overlayfs` errors | rootless overlay unavailable | install `fuse-overlayfs`/`fusermount3`; non-root users fall back to copy |
 | cgroup limits not applied | rootless cgroup not delegated | enable user systemd delegation or run rootful |
 | health stays `starting` | start period not elapsed or command failing | inspect `.State.HealthLog` and container logs |
 | systemd unit fails at boot | metadata cleared from the runtime state root, or no lingering | units do not recreate containers; use a persistent `PIKA_ROOT` and enable lingering where needed |
@@ -581,9 +617,11 @@ Rootful bridge networking remains intentionally out of scope.
   status.
 - **`__supervise`:** Pika's hidden per-container restart/health helper.
 - **pasta:** rootless networking and port-forwarding helper.
-- **snapshot:** extracted read-only image rootfs shared by containers.
-- **overlay:** copy-on-write rootfs using a shared lower layer and a private
-  upper/work pair.
+- **image layer:** flattened `containers/storage` rootfs shared by containers;
+  legacy extracted snapshots are migrated into it lazily.
+- **container layer:** a writable `containers/storage` layer; overlay uses the
+  image layer as a copy-on-write parent, while rootless vfs holds a private full
+  copy.
 - **named volume:** persistent data under `<storage-root>/volumes/<name>/_data`.
 - **named network:** stored rootless pasta/DNS profile, not a shared L2
   segment.

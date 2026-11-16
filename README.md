@@ -19,8 +19,8 @@ short-lived `__supervise` helper per container; there is no manager daemon.
 - `logs`, `logs -f`, `attach`, and `exec`
 - Image pull from OCI/Docker registries, local import, `images`, `rmi`, image
   metadata inspection, and unused-blob pruning
-- Content-addressed layer/snapshot storage with per-container overlay writes and
-  a `fuse-overlayfs` fallback for rootless systems
+- `containers/storage` image and container layers with rootful overlay and
+  rootless vfs backed by a private full copy
 - bbolt-backed container state with automatic migration from the old
   `state.json` format
 - Namespaces, cgroup v2 resource limits, capability add/drop, a default
@@ -43,7 +43,6 @@ short-lived `__supervise` helper per container; there is no manager daemon.
 - `crun` and `conmon` in `PATH`
 - Rootless user namespaces (`newuidmap`/`newgidmap` where required by your
   distribution)
-- Optional: `fuse-overlayfs` and `fusermount3` for rootless overlay storage
 - For rootless `--net bridge`: `pasta`, `unshare`, `nsenter`, `ip`, and
   subordinate UID/GID ranges
 
@@ -57,6 +56,12 @@ make build          # CGO_ENABLED=0 go build -o bin/pika ./cmd/pika
 make check          # vet + unit tests + build
 sudo make integration
 make rootless-integration
+```
+
+The manual page is available at [`man/pika.1`](./man/pika.1):
+
+```sh
+man ./man/pika.1
 ```
 
 ## Quick start
@@ -108,12 +113,40 @@ Override the runtime state root with `PIKA_ROOT` and persistent storage with
 `PIKA_STORAGE_ROOT`. Do not inspect rootless containers with
 `sudo ./bin/pika`: rootless and rootful use separate state and storage trees.
 
+## Command groups
+
+The existing top-level commands remain available. Pika also accepts
+Podman-style noun-first aliases for containers and images:
+
+```sh
+./bin/pika container
+./bin/pika container run -d --name web alpine:3.20 -- sleep 300
+./bin/pika container ps
+./bin/pika container ps -a
+./bin/pika container inspect web
+./bin/pika container attach web
+./bin/pika container logs -f web
+./bin/pika container exec -it web -- sh
+./bin/pika container stop web
+
+./bin/pika image
+./bin/pika image list
+./bin/pika image inspect alpine:3.20
+./bin/pika image pull alpine:3.20
+./bin/pika image rm alpine:3.20
+```
+
+`pika images` and `pika image list` use Podman-style repository, tag, image ID,
+age, and size columns. `pika ps` and `pika container list` use container ID,
+image, command, age, status, ports, and name columns. Commands that accept an
+image can use a full image reference, full digest, or a unique short image ID.
+
 ## Architecture
 
 ```text
 pika CLI
   |-- bbolt state             container metadata, bundle and process paths
-  |-- image storage           content-addressed blobs, snapshots, metadata
+  |-- image storage           containers/storage layers, blobs, metadata
   |-- network manager         named profiles, rootless netns, pasta, publish
   |-- event log               JSON-lines lifecycle events
   |-- supervisor              per-container restart and health helper
@@ -139,8 +172,8 @@ foreground runs use a CLI restart loop and may use the helper for health
 checks. Lifecycle events are appended to
 `<state-root>/events.jsonl`. Containers using bridge networking get a
 persistent netns handle under `<state-root>/netns/<id>` and a
-`pasta.pid`/`pasta.log` pair. The rootfs is `config.json`'s merged overlay mount
-from `~/.local/share/pika/storage/containers/<id>/merged`.
+`pasta.pid`/`pasta.log` pair. The rootfs is a `containers/storage` layer mount
+(overlay rootful, vfs rootless); `inspect` reports its path as `config.rootfs`.
 
 ## Resource limits
 
@@ -288,25 +321,30 @@ recreate them after reboot; default state roots are cleared at boot.
 ## Images and storage
 
 Images are downloaded from registries with Pika's in-tree client, verified by
-digest, and stored as content-addressed layer blobs. Layers are applied in order
-into a shared, read-only image snapshot. Each container gets a private writable
-overlay with its own `upper` and `work` directories, so image data is never
-modified and lower layers are shared by all containers using the image.
+digest, and stored as `containers/storage` image layers. Layers are applied in
+order into one flattened image layer. Each container also gets a writable
+`containers/storage` layer, so image data is never modified.
 
-Rootless systems use `fuse-overlayfs` when kernel overlay mounts are not
-permitted; if neither is available, Pika falls back to a private rootfs copy.
-Rootless containers that run as a non-root user also use a private rootfs copy,
-because `fuse-overlayfs` cannot be accessed from subordinate UIDs without
-`user_allow_other`. `pika rmi` removes image references and prunes unreferenced
-snapshots and blobs.
+Rootless image and container storage uses the vfs driver; rootful storage uses
+overlay. Legacy Pika snapshots are migrated lazily. Rootful containers get an
+overlay child layer whose parent is the image's top layer. Rootless containers
+get an unparented vfs layer with a private full copy: Pika runs outside a user
+namespace, so it cannot create parented vfs layers or use fuse-overlayfs to
+chown files to subordinate IDs. `pika rmi` removes image references and their
+storage images; pruning collects unreferenced layers and legacy blobs.
 
-`images` reports size, creation time, architecture, OS, and labels. Image
-metadata is backfilled from stored blobs for older images:
+`images` lists repository, tag, image ID, age, and size. `image inspect`
+reports architecture, OS, labels, layers, and the stored rootfs. Image metadata
+is backfilled from stored blobs for older images:
 
 ```sh
 ./bin/pika images
+./bin/pika images list
 ./bin/pika image inspect alpine:3.20
-./bin/pika image prune       # remove unreferenced snapshots and blobs
+./bin/pika image inspect c64c687cbea9
+./bin/pika image pull alpine:3.20
+./bin/pika image rm alpine:3.20
+./bin/pika image prune       # remove unreferenced layers and legacy blobs
 ./bin/pika image prune -a    # also remove images unused by containers
 ```
 
@@ -328,7 +366,7 @@ sudo make integration
 The rootless suite runs as your normal user and covers pasta bridge networking,
 DNS, port publishing, non-root `--user`, named networks/volumes, stats/events,
 restart/health, and image metadata. The current suites contain 22 rootful and
-15 rootless cases:
+16 rootless cases:
 
 ```sh
 make rootless-integration

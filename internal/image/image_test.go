@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/atharva/pika/internal/storage"
@@ -121,5 +123,52 @@ func TestRemoveAndPrune(t *testing.T) {
 	}
 	if _, err := os.Stat(snap); !os.IsNotExist(err) {
 		t.Fatalf("snapshot not pruned: %v", err)
+	}
+}
+
+func TestResolveByDigest(t *testing.T) {
+	t.Setenv("PIKA_STORAGE_ROOT", t.TempDir())
+	store := storage.New(storage.DefaultRoot())
+	if err := store.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	add := func(ref, digest string) {
+		snap := store.SnapshotPath(digest)
+		rootfs := filepath.Join(snap, "rootfs")
+		if err := os.MkdirAll(rootfs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeImageMeta(store, &Meta{Ref: ref, Digest: digest, Rootfs: rootfs, Snapshot: snap}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := "sha256:" + strings.Repeat("a", 64)
+	b := "sha256:" + strings.Repeat("b", 64)
+	c := "sha256:" + strings.Repeat("a", 63) + "c"
+	add("alpine:3.20", a)
+	add("busybox:latest", b)
+	add("example.com/demo:1", c)
+
+	for _, tc := range []struct {
+		ref, want string
+	}{
+		{"alpine:3.20", "alpine:3.20"},
+		{a, "alpine:3.20"},
+		{strings.TrimPrefix(a, "sha256:"), "alpine:3.20"},
+		{"bbbb", "busybox:latest"},
+	} {
+		m, err := Resolve(tc.ref)
+		if err != nil {
+			t.Fatalf("Resolve(%q): %v", tc.ref, err)
+		}
+		if m.Ref != tc.want {
+			t.Fatalf("Resolve(%q) = %q, want %q", tc.ref, m.Ref, tc.want)
+		}
+	}
+	if _, err := Resolve("aaaa"); err == nil {
+		t.Fatal("expected ambiguous prefix error")
+	}
+	if _, err := Resolve("cccc"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Resolve missing = %v, want ErrNotFound", err)
 	}
 }
