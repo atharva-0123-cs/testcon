@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/atharva/pika/internal/image"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/image"
+	"github.com/atharva/pika/core/state"
 )
 
 func cmdImage(args []string) int {

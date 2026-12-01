@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/atharva/pika/internal/spec"
+	"github.com/atharva/pika/core/spec"
 )
 
 func TestParse(t *testing.T) {

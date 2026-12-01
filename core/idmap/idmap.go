@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/atharva/pika/internal/spec"
+	"github.com/atharva/pika/core/spec"
 )
 
 // Parse parses entries in containerID:hostID:size form.

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/atharva/pika/internal/storage"
+	"github.com/atharva/pika/core/storage"
 )
 
 // Definition is a named rootless pasta network profile.

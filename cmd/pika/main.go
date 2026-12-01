@@ -5,7 +5,7 @@ import (
 
 	"github.com/containers/storage/pkg/reexec"
 
-	"github.com/atharva/pika/internal/cli"
+	"github.com/atharva/pika/core/cli"
 )
 
 func main() {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/atharva/pika/internal/storage"
+	"github.com/atharva/pika/core/storage"
 )
 
 func TestParseRef(t *testing.T) {

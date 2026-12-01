@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
-	"github.com/atharva/pika/internal/storage"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
+	"github.com/atharva/pika/core/storage"
 )
 
 func TestExpandShortFlags(t *testing.T) {

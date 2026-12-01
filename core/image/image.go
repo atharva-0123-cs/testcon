@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atharva/pika/internal/storage"
+	"github.com/atharva/pika/core/storage"
 )
 
 // Meta is stored next to an extracted image rootfs.

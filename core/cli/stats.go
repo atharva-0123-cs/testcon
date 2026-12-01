@@ -6,8 +6,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/atharva/pika/internal/cgroupfs"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/cgroupfs"
+	"github.com/atharva/pika/core/state"
 )
 
 type statSample struct {

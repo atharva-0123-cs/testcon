@@ -17,7 +17,7 @@ daemon.
 - Not implemented / out of scope: go-containerregistry (still an in-tree
   registry client), LSM profiles/custom seccomp, rootful bridge networking,
   pods/Compose/REST API, and image build/push.
-- Dispatch is Cobra: `internal/cli/root.go` owns the command tree and exit-code
+- Dispatch is Cobra: `core/cli/root.go` owns the command tree and exit-code
   bridge; `Run` delegates to it. `container` and `image` noun-first groups are
   thin aliases over the existing top-level commands; `container.go` holds the
   container group dispatcher. Cobra/pflag parses leaf flags and forwards a
@@ -41,7 +41,7 @@ make rootless-integration   # run as a normal user, not root
 Run a focused test with:
 
 ```sh
-go test ./internal/cli -run TestExpandShortFlags
+go test ./core/cli -run TestExpandShortFlags
 ```
 
 Always run `make build` before manual CLI checks; `bin/pika` goes stale after
@@ -50,30 +50,30 @@ source edits. Finish code changes with `make check`. CI runs vet/test/build and
 
 ## Current architecture
 
-- `cmd/pika/main.go`: dispatch entrypoint to `internal/cli.Run`.
-- `internal/cli/root.go`: Cobra command tree, aliases, help, exit-code bridge.
-- `internal/cli/cli.go`: commands, flags, lifecycle, output.
+- `cmd/pika/main.go`: dispatch entrypoint to `core/cli.Run`.
+- `core/cli/root.go`: Cobra command tree, aliases, help, exit-code bridge.
+- `core/cli/cli.go`: commands, flags, lifecycle, output.
   `supervise.go`: hidden `__supervise`, restart policy, health loops.
   `container.go`, `stats.go`, `events.go`, `network.go`, `generate.go`,
   `image.go`: subcommands and noun-first aliases.
-- `internal/oci/bundle.go`: converts `internal/spec.Config` to OCI
-  `config.json` (spec 1.0.2). `internal/spec/`: Pika's internal config.
-- `internal/runtime/backend.go`: runtime interface. `runtime/crun/`: crun
+- `core/oci/bundle.go`: converts `core/spec.Config` to OCI
+  `config.json` (spec 1.0.2). `core/spec/`: Pika's internal config.
+- `core/runtime/backend.go`: runtime interface. `runtime/crun/`: crun
   wrapper. `runtime/conmon/`: create handshake, attach, exit status.
-- `internal/state/`: bbolt state, legacy `state.json` migration, health and
+- `core/state/`: bbolt state, legacy `state.json` migration, health and
   supervisor fields, dead-process reconciliation.
-- `internal/storage/`: `containers/storage` image and container layers (vfs
+- `core/storage/`: `containers/storage` image and container layers (vfs
   rootless, overlay rootful), lazy migration of legacy content-addressed
   snapshots, and named volumes under `volumes/<name>/_data`. `containers.go`
   owns the containers/storage adapter; the rest of the package keeps blobs and
   volumes.
-- `internal/image/`: in-tree OCI registry client, layer download, image
+- `core/image/`: in-tree OCI registry client, layer download, image
   metadata, and `Pull`/`Import`/`List`/`Remove`/`Prune` over the
   containers/storage image store.
-- `internal/archive/`: tar/layer extraction and whiteouts. `internal/caps/`:
-  capability sets. `internal/idmap/`, `internal/seccomp/`,
-  `internal/cgroupfs/`, `internal/event/`: supporting packages.
-- `internal/network/`: publish parsing, pasta command construction, the rootless
+- `core/archive/`: tar/layer extraction and whiteouts. `core/caps/`:
+  capability sets. `core/idmap/`, `core/seccomp/`,
+  `core/cgroupfs/`, `core/event/`: supporting packages.
+- `core/network/`: publish parsing, pasta command construction, the rootless
   netns helper used by conmon, and named network profiles at
   `<storage-root>/networks/<name>.json`.
 - Each container has two configs: `<dir>/config.json` is Pika's spec;
@@ -143,7 +143,7 @@ rootful state and image store. Use `./bin/pika` for rootless work.
 - Rootless uid/gid maps are translated into the outer helper namespace before
   being written to the OCI config; rootful maps are written as host IDs.
   Rootful custom maps run, but the rootfs stays owned by host root.
-- Seccomp is a default denylist in `internal/seccomp`; `--security-opt
+- Seccomp is a default denylist in `core/seccomp`; `--security-opt
   seccomp=unconfined` disables it. Custom profiles and AppArmor/SELinux
   labeling are not implemented.
 - A memory limit defaults to no swap (`memory.swap.max=0`) unless
@@ -155,7 +155,7 @@ rootful state and image store. Use `./bin/pika` for rootless work.
   add CGO dependencies.
 - Keep dependencies minimal; use the standard library where practical.
 - The command tree uses Cobra (`github.com/spf13/cobra`) and pflag for leaf
-  flags; `internal/cli/flags.go` registers them and `root.go` forwards canonical
+  flags; `core/cli/flags.go` registers them and `root.go` forwards canonical
   flags to the existing stdlib `flagSet` implementations. Combined short flags
   such as `-it` and legacy long spellings such as `--i` remain supported.
   Interspersed flags are disabled, so as before flags must come before the first

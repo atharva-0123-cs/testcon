@@ -7,9 +7,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/atharva/pika/internal/network"
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/network"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
 )
 
 func cmdNetwork(args []string) int {

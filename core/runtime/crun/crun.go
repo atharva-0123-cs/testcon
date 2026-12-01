@@ -10,7 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/atharva/pika/internal/runtime"
+	"github.com/atharva/pika/core/runtime"
 )
 
 // Runtime is a crun-backed OCI runtime.

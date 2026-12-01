@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
 )
 
 func cmdGenerate(args []string) int {

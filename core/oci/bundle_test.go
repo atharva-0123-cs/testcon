@@ -8,7 +8,7 @@ import (
 
 	oci "github.com/opencontainers/runtime-spec/specs-go"
 
-	pika "github.com/atharva/pika/internal/spec"
+	pika "github.com/atharva/pika/core/spec"
 )
 
 func buildTestBundle(t *testing.T, c *pika.Config) *oci.Spec {

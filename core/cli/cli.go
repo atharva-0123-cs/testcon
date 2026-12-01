@@ -17,17 +17,17 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/atharva/pika/internal/cgroupfs"
-	"github.com/atharva/pika/internal/idmap"
-	"github.com/atharva/pika/internal/image"
-	"github.com/atharva/pika/internal/network"
-	"github.com/atharva/pika/internal/oci"
-	"github.com/atharva/pika/internal/runtime"
-	"github.com/atharva/pika/internal/runtime/conmon"
-	"github.com/atharva/pika/internal/runtime/crun"
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
-	"github.com/atharva/pika/internal/storage"
+	"github.com/atharva/pika/core/cgroupfs"
+	"github.com/atharva/pika/core/idmap"
+	"github.com/atharva/pika/core/image"
+	"github.com/atharva/pika/core/network"
+	"github.com/atharva/pika/core/oci"
+	"github.com/atharva/pika/core/runtime"
+	"github.com/atharva/pika/core/runtime/conmon"
+	"github.com/atharva/pika/core/runtime/crun"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
+	"github.com/atharva/pika/core/storage"
 )
 
 // Version is the engine version.

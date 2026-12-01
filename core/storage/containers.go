@@ -12,8 +12,8 @@ import (
 	cstorage "github.com/containers/storage"
 	"github.com/containers/storage/pkg/idtools"
 
-	"github.com/atharva/pika/internal/archive"
-	"github.com/atharva/pika/internal/idmap"
+	"github.com/atharva/pika/core/archive"
+	"github.com/atharva/pika/core/idmap"
 )
 
 // DefaultRunRoot returns the runtime directory used by containers/storage.

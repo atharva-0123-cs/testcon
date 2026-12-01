@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/atharva/pika/internal/runtime"
-	"github.com/atharva/pika/internal/runtime/crun"
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/runtime"
+	"github.com/atharva/pika/core/runtime/crun"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
 )
 
 // ensureSupervisor starts the per-container restart/health helper when needed.

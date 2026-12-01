@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atharva/pika/internal/network"
+	"github.com/atharva/pika/core/network"
 )
 
 func imageRefParts(ref string) (repository, tag string) {

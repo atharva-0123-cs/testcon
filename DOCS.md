@@ -149,7 +149,7 @@ reports a runtime-process failure when no exit code exists.
 
 ## 4. OCI bundle generation
 
-`internal/spec.Config` is Pika's manager-level model. `internal/oci/bundle.go`
+`core/spec.Config` is Pika's manager-level model. `core/oci/bundle.go`
 converts it to an OCI Runtime Spec 1.0.2 `config.json`.
 
 - `Root.Path` is the absolute prepared rootfs.

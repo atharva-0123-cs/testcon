@@ -6,9 +6,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/atharva/pika/internal/event"
-	"github.com/atharva/pika/internal/spec"
-	"github.com/atharva/pika/internal/state"
+	"github.com/atharva/pika/core/event"
+	"github.com/atharva/pika/core/spec"
+	"github.com/atharva/pika/core/state"
 )
 
 func cmdEvents(args []string) int {

@@ -9,9 +9,9 @@ import (
 
 	oci "github.com/opencontainers/runtime-spec/specs-go"
 
-	"github.com/atharva/pika/internal/caps"
-	"github.com/atharva/pika/internal/seccomp"
-	pika "github.com/atharva/pika/internal/spec"
+	"github.com/atharva/pika/core/caps"
+	"github.com/atharva/pika/core/seccomp"
+	pika "github.com/atharva/pika/core/spec"
 )
 
 // Version is the OCI Runtime Spec version written into generated bundles.

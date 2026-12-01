@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/atharva/pika/internal/network"
+	"github.com/atharva/pika/core/network"
 )
 
 const (
