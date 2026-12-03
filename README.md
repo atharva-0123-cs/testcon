@@ -10,6 +10,13 @@ process for a detached container keeps running and owns its stdio, logs,
 attach socket, and exit status. Restart policies and health checks use a
 short-lived `__supervise` helper per container; there is no manager daemon.
 
+## Scope
+
+Pika focuses on the core daemonless container lifecycle. It intentionally does
+not implement bridge networking, port publishing, named networks, custom UID/GID
+maps, seccomp/capability/LSM controls, systemd unit generation, Compose/REST, or
+image build/push.
+
 ## Features
 
 - OCI lifecycle: `run`, `create`, `start`, `restart`, `stop`, `kill`, `rm`,
@@ -61,7 +68,7 @@ man ./man/pika.1
 ./bin/pika run --rm --net none alpine:3.20 -- sh -c 'echo hello from $(hostname)'
 ./bin/pika run --rm --net host alpine:3.20 -- sh -c 'wget -qO- https://example.com'
 
-./bin/pika run -d --name web --net host busybox:latest httpd -f -p 80
+./bin/pika run -d --name web --net host alpine:3.20 -- httpd -f -p 80
 ./bin/pika logs web
 ./bin/pika exec web -- id
 ./bin/pika stop web
@@ -92,9 +99,10 @@ storage live under the data directory:
 - rootless storage: `~/.local/share/pika/storage`
 - rootful storage: `/var/lib/pika/storage`
 
-Override the runtime state root with `PIKA_ROOT` and persistent storage with
-`PIKA_STORAGE_ROOT`. Do not inspect rootless containers with
-`sudo ./bin/pika`: rootless and rootful use separate state and storage trees.
+Override the runtime state root with `PIKA_ROOT`, persistent storage with
+`PIKA_STORAGE_ROOT`, and the graph driver with `PIKA_STORAGE_DRIVER`. Do not
+inspect rootless containers with `sudo ./bin/pika`: rootless and rootful use
+separate state and storage trees.
 
 ## Command groups
 
@@ -168,8 +176,9 @@ unless `--memory-swap` is set.
 ## Security defaults
 
 Containers get `no_new_privs`, masked and read-only `/proc` and `/sys` paths,
-`RLIMIT_NOFILE=1024`, `RLIMIT_CORE=0`, and a private `/tmp` tmpfs. Tune the OOM
-score with:
+`RLIMIT_NOFILE=1024`, `RLIMIT_CORE=0`, and a private `/tmp` tmpfs. Pika does not
+expose capability, seccomp, or LSM flags; OCI capabilities and seccomp are left
+unset, so crun applies its defaults. Tune the OOM score with:
 
 ```sh
 ./bin/pika run --rm --oom-score-adj 100 --net none alpine:3.20 -- cat /proc/self/oom_score_adj
@@ -197,7 +206,8 @@ writing.
 ## Networking
 
 Containers run with a private network namespace by default (`--net none`) and
-share the host network with `--net host`.
+share the host network with `--net host`. Bridge networking, port publishing,
+and named networks are intentionally not implemented.
 
 ## Observability
 
@@ -279,8 +289,8 @@ Unit tests need no privileges:
 make test
 ```
 
-The rootful integration tests require root, cgroup v2, and a working container
-host:
+The rootful integration tests require root, cgroup v2, and a working
+`crun`/`conmon` setup:
 
 ```sh
 sudo make integration
