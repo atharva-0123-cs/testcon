@@ -27,13 +27,6 @@ type Resources struct {
 	PidsLimit   int64   `json:"pidsLimit,omitempty"`
 }
 
-// IDMap maps a range of container IDs to host IDs.
-type IDMap struct {
-	ContainerID uint32 `json:"containerID"`
-	HostID      uint32 `json:"hostID"`
-	Size        uint32 `json:"size"`
-}
-
 // Healthcheck describes a command run periodically inside a container.
 type Healthcheck struct {
 	Command     string `json:"command"`
@@ -62,25 +55,11 @@ type Config struct {
 	Remove        bool         `json:"remove"`
 	Rootless      bool         `json:"rootless"`
 	StopTimeout   int          `json:"stopTimeout,omitempty"`
-	CapAdd        []string     `json:"capAdd,omitempty"`
-	CapDrop       []string     `json:"capDrop,omitempty"`
-	SeccompOff    bool         `json:"seccompOff,omitempty"`
 	OOMScoreAdj   int          `json:"oomScoreAdj,omitempty"`
-	UIDMaps       []IDMap      `json:"uidMaps,omitempty"`
-	GIDMaps       []IDMap      `json:"gidMaps,omitempty"`
-	CgroupManager string       `json:"cgroupManager,omitempty"`
 	CgroupsPath   string       `json:"cgroupsPath,omitempty"`
 	Mounts        []Mount      `json:"mounts,omitempty"`
 	Resources     Resources    `json:"resources"`
-	NetMode       string       `json:"netMode"` // none, host, bridge
-	Network       string       `json:"network,omitempty"`
-	NetNSPath     string       `json:"netNSPath,omitempty"`
-	Ports         []string     `json:"ports,omitempty"`
-	NetIface      string       `json:"netIface,omitempty"`
-	NetIP         string       `json:"netIP,omitempty"`
-	NetGateway    string       `json:"netGateway,omitempty"`
-	NetPrefix     int          `json:"netPrefix,omitempty"`
-	DNS           []string     `json:"dns,omitempty"`
+	NetMode       string       `json:"netMode"` // none, host
 	Image         string       `json:"image,omitempty"`
 	RestartPolicy string       `json:"restartPolicy,omitempty"` // no, always, unless-stopped, on-failure
 	RestartMax    int          `json:"restartMax,omitempty"`

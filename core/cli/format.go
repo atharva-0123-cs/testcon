@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/atharva/pika/core/network"
 )
 
 func imageRefParts(ref string) (repository, tag string) {
@@ -127,21 +125,4 @@ func plural(n int, unit string) string {
 		return "1 " + unit
 	}
 	return fmt.Sprintf("%d %ss", n, unit)
-}
-
-func formatPorts(specs []string) string {
-	parts := make([]string, 0, len(specs))
-	for _, spec := range specs {
-		p, err := network.ParsePort(spec)
-		if err != nil {
-			parts = append(parts, spec)
-			continue
-		}
-		host := p.HostIP
-		if host == "" {
-			host = "0.0.0.0"
-		}
-		parts = append(parts, fmt.Sprintf("%s:%d->%d/%s", host, p.HostPort, p.ContainerPort, p.Protocol))
-	}
-	return strings.Join(parts, ", ")
 }

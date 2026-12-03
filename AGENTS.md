@@ -12,11 +12,12 @@ daemon.
 - Implemented: OCI bundles, conmon lifecycle/logs/attach plumbing, bbolt state,
   containers/storage image and container layers (overlay rootful, vfs
   rootless), legacy content-addressed migration, images and volumes,
-  rootless pasta bridge + DNS/publish, stats/events/formatted inspect,
-  restart/health, and systemd generation.
+  `--net none|host`, cgroup v2 limits, stats/events/formatted inspect, and
+  restart/health.
 - Not implemented / out of scope: go-containerregistry (still an in-tree
-  registry client), LSM profiles/custom seccomp, rootful bridge networking,
-  pods/Compose/REST API, and image build/push.
+  registry client), bridge networking, port publishing, named networks,
+  custom UID/GID maps, seccomp/capabilities, LSM profiles, systemd unit
+  generation, pods/Compose/REST API, and image build/push.
 - Dispatch is Cobra: `core/cli/root.go` owns the command tree and exit-code
   bridge; `Run` delegates to it. `container` and `image` noun-first groups are
   thin aliases over the existing top-level commands; `container.go` holds the
@@ -54,8 +55,9 @@ source edits. Finish code changes with `make check`. CI runs vet/test/build and
 - `core/cli/root.go`: Cobra command tree, aliases, help, exit-code bridge.
 - `core/cli/cli.go`: commands, flags, lifecycle, output.
   `supervise.go`: hidden `__supervise`, restart policy, health loops.
-  `container.go`, `stats.go`, `events.go`, `network.go`, `generate.go`,
-  `image.go`: subcommands and noun-first aliases.
+  `container.go`, `stats.go`, `events.go`, `image.go`: subcommands and
+  noun-first aliases. `cgroup.go`: package-local cgroup v2 readers used by
+  `stats` and `inspect`.
 - `core/oci/bundle.go`: converts `core/spec.Config` to OCI
   `config.json` (spec 1.0.2). `core/spec/`: Pika's internal config.
 - `core/runtime/backend.go`: runtime interface. `runtime/crun/`: crun
@@ -66,16 +68,13 @@ source edits. Finish code changes with `make check`. CI runs vet/test/build and
   rootless, overlay rootful), lazy migration of legacy content-addressed
   snapshots, and named volumes under `volumes/<name>/_data`. `containers.go`
   owns the containers/storage adapter; the rest of the package keeps blobs and
-  volumes.
+  volumes. Rootless stores a minimal ID mapping so the vfs driver can chown
+  layer files to the invoking user.
 - `core/image/`: in-tree OCI registry client, layer download, image
   metadata, and `Pull`/`Import`/`List`/`Remove`/`Prune` over the
   containers/storage image store.
-- `core/archive/`: tar/layer extraction and whiteouts. `core/caps/`:
-  capability sets. `core/idmap/`, `core/seccomp/`,
-  `core/cgroupfs/`, `core/event/`: supporting packages.
-- `core/network/`: publish parsing, pasta command construction, the rootless
-  netns helper used by conmon, and named network profiles at
-  `<storage-root>/networks/<name>.json`.
+- `core/archive/`: tar/layer extraction and whiteouts. `core/event/`:
+  lifecycle event log.
 - Each container has two configs: `<dir>/config.json` is Pika's spec;
   `<dir>/bundle/config.json` is the generated OCI config. Do not confuse them.
 
@@ -83,8 +82,8 @@ conmon owns detached containers (stdio, logs, attach socket, exit status).
 Foreground `run` dials conmon's attach socket for stdio, and `logs` reads
 `container.log`. `start` calls `crun start`. Detached containers with
 `--restart` or a health check launch `__supervise`; foreground `run` runs its
-own restart/health loop. Named networks are pasta/DNS profiles, not shared L2
-networks.
+own restart/health loop. Containers get a private network namespace unless
+`--net host` is set.
 
 ## Runtime paths and environment
 
@@ -97,10 +96,9 @@ networks.
 - Container dir: `config.json` (Pika spec), `bundle/config.json` (OCI),
   `container.log`, `exit/`, `sockets/`, `supervisor.log`, `no-restart`.
 - crun runtime root: `<state-root>/crun`
-- Netns handles: `<state-root>/netns/<id>`
 - Events: `<state-root>/events.jsonl`
 - Overrides: `PIKA_ROOT`, `PIKA_STORAGE_ROOT`, `PIKA_STORAGE_RUN_ROOT`,
-  `PIKA_STORAGE_DRIVER`, `PIKA_CRUN`, `PIKA_CONMON`, `PIKA_PASTA`
+  `PIKA_STORAGE_DRIVER`, `PIKA_CRUN`, `PIKA_CONMON`
 
 Do not use `sudo ./bin/pika` to inspect rootless containers: it uses a separate
 rootful state and image store. Use `./bin/pika` for rootless work.
@@ -110,42 +108,24 @@ rootful state and image store. Use `./bin/pika` for rootless work.
 - Unit tests need no privileges. Both integration suites are Python 3 scripts
   and pull `alpine:3.20` (registry network access).
 - `sudo make integration` runs `test/integration/run.py`, requires root and
-  cgroup v2, and mutates host cgroups and networking. It has 23 cases plus
-  cpu/pids cases that skip when the controllers are unavailable.
+  cgroup v2, and mutates host cgroups. cpu/pids cases skip when the
+  controllers are unavailable.
 - `make rootless-integration` runs `test/integration/rootless.py`, must run as
-  non-root, and has 16 cases. It needs `pasta`, `unshare`, `nsenter`, `ip`,
-  `newuidmap`, `newgidmap`, and `mount` (the harness does not check `mount`,
-  but conmon does).
-- New integration cases must append resources to the harness `names`,
-  `volumes`, and `networks` lists so cleanup removes them; also assert
-  supervisor, netns, and pasta cleanup. Shared helpers live in
-  `test/integration/common.py`.
-- Rootful `--net bridge` is intentionally rejected. Rootless bridge port
-  publishing is handled by pasta; there is no rootlessport helper.
-- Rootless bridge and non-root `--user` wrap conmon in
-  `unshare --user --map-root-user --map-auto --mount --propagation private`;
-  network mode additionally runs the netns script. Paths needed by that flow
-  must exist in the wrapped mount namespace.
+  non-root, and needs `crun`, `conmon`, and `python3`.
+- New integration cases must append resources to the harness `names` and
+  `volumes` lists so cleanup removes them; also assert supervisor cleanup.
+  Shared helpers live in `test/integration/common.py`.
 - Rootless container rootfs uses a containers/storage vfs layer with a private
   full copy of the image: Pika runs outside a user namespace, so it cannot
   create a parented layer or use fuse-overlayfs (which cannot chown upper-layer
   files to subordinate IDs). Without `user_allow_other`, subordinate UIDs also
   cannot access a FUSE mount.
-- Rootless containers use the user systemd cgroup manager when available and
-  fall back to cgroupfs; `--cgroup-manager` forces a mode. conmon gets
-  `--systemd-cgroup` and passes it to crun.
 - containers/storage uses `vfs` for rootless image layers because overlay's
   private mount setup needs CAP_SYS_ADMIN in the current mount namespace. Pika
   creates one flattened writable layer per image and mounts that layer, rather
   than using `MountImage`/ID-mapped copies. Rootful uses overlay with a vfs
   fallback; `PIKA_STORAGE_DRIVER` overrides the choice. `main` calls
   `reexec.Init` for containers/storage helper processes.
-- Rootless uid/gid maps are translated into the outer helper namespace before
-  being written to the OCI config; rootful maps are written as host IDs.
-  Rootful custom maps run, but the rootfs stays owned by host root.
-- Seccomp is a default denylist in `core/seccomp`; `--security-opt
-  seccomp=unconfined` disables it. Custom profiles and AppArmor/SELinux
-  labeling are not implemented.
 - A memory limit defaults to no swap (`memory.swap.max=0`) unless
   `--memory-swap` is set.
 
@@ -161,8 +141,5 @@ rootful state and image store. Use `./bin/pika` for rootless work.
   Interspersed flags are disabled, so as before flags must come before the first
   positional argument. Later CLI work can move command implementations off the
   stdlib `flagSet` bridge.
-- Default rootless user namespaces are delegated to crun; explicit
-  `--uidmap`/`--gidmap` mappings are translated for the rootless helper and
-  written into the OCI config.
 - Add a regression test for new lifecycle/state behavior. `make check` must
   pass before finishing.

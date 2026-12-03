@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/atharva/pika/core/spec"
-	"github.com/atharva/pika/core/state"
 	"github.com/atharva/pika/core/storage"
 )
 
@@ -58,25 +57,6 @@ func TestFlagSetParseCombinedShortFlags(t *testing.T) {
 	}
 	if got := fs.Args(); !reflect.DeepEqual(got, []string{"alpine"}) {
 		t.Fatalf("args = %v, want [alpine]", got)
-	}
-}
-
-func TestUserNeedsMappedIDs(t *testing.T) {
-	for _, tc := range []struct {
-		user string
-		want bool
-	}{
-		{"", false},
-		{"0", false},
-		{"0:0", false},
-		{"1000", true},
-		{"0:1000", true},
-		{"1000:1000", true},
-		{"nobody", false},
-	} {
-		if got := userNeedsMappedIDs(tc.user); got != tc.want {
-			t.Errorf("userNeedsMappedIDs(%q) = %v, want %v", tc.user, got, tc.want)
-		}
 	}
 }
 
@@ -168,18 +148,6 @@ func TestShouldRestart(t *testing.T) {
 	}
 }
 
-func TestSystemdUnit(t *testing.T) {
-	root := "/run/user/1000/pika"
-	st := &state.State{ID: "abc", Name: "demo"}
-	c := &spec.Config{StopTimeout: 5, RestartPolicy: "on-failure"}
-	unit := systemdUnit("/usr/bin/pika", root, st, c, "demo")
-	for _, want := range []string{"ExecStart=", "start \"demo\"", "PIDFile=", "WantedBy=", "KillMode=none"} {
-		if !strings.Contains(unit, want) {
-			t.Errorf("unit missing %q:\n%s", want, unit)
-		}
-	}
-}
-
 func TestUsageDocumentsImplementedCommands(t *testing.T) {
 	var b strings.Builder
 	usage(&b)
@@ -198,7 +166,7 @@ func TestUsageDocumentsImplementedCommands(t *testing.T) {
 		"pika image prune [-a]",
 		"pika help",
 		"--rootfs PATH",
-		"requires rootless --net bridge",
+		"--net none|host",
 		"remove the foreground container when it exits",
 	} {
 		if !strings.Contains(out, want) {

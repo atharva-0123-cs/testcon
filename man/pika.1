@@ -9,7 +9,7 @@ pika \- a small daemonless container manager
 .SH DESCRIPTION
 .B pika
 is a small, daemonless container manager. It owns image and container state,
-storage, lifecycle, networking profiles, and observability, while delegating
+storage, lifecycle, and observability, while delegating
 container execution to
 .BR crun (1)
 and detached monitoring to
@@ -20,12 +20,11 @@ process; restart policies and health checks use a short-lived hidden
 .B __supervise
 helper.
 .PP
-Pika supports rootless and rootful operation. Rootless containers use user
-namespaces, rootless pasta networking, and containers/storage vfs layers with a
-private full rootfs copy. Rootful containers use overlay container layers and a
-reduced capability set,
+Pika supports rootless and rootful operation. Rootless containers use
+containers/storage vfs layers with a private full rootfs copy. Rootful
+containers use overlay container layers. Containers get
 .B no_new_privs
-and a default seccomp denylist.
+and rlimits by default.
 .SH COMMANDS
 .SS Container lifecycle
 .TP
@@ -96,9 +95,6 @@ are available.
 .B pika stats \fR[\fB\-\-no\-stream\fR] [\fIID\fR...]
 Show cgroup v2 CPU, memory, and pid statistics. By default statistics stream
 every two seconds.
-.TP
-.B pika generate systemd \fR[\fB\-\-name\fR] [\fB\-\-files\fR] \fIID\fR...
-Generate a systemd unit for an existing container.
 .SS Noun-first container aliases
 The following commands are aliases for the lifecycle commands above:
 .PP
@@ -178,20 +174,6 @@ Print volume metadata as JSON.
 .TP
 .B pika volume rm \fR[\fB\-f\fR] \fINAME\fR...
 Remove named volumes. Volumes in use by a container are refused.
-.SS Networks
-.TP
-.B pika network create \fR[\fB\-\-dns\fR \fIIP\fR] \fINAME\fR
-Create a rootless pasta network profile.
-.TP
-.B pika network ls
-List networks, including the built-in
-.BR bridge .
-.TP
-.B pika network inspect \fINAME\fR
-Print network metadata as JSON.
-.TP
-.B pika network rm \fR[\fB\-f\fR] \fINAME\fR...
-Remove a user-defined network. The built-in bridge network cannot be removed.
 .SS Observability and miscellaneous
 .TP
 .B pika events \fR[\fB\-\-since\fR \fIVALUE\fR] [\fB\-\-until\fR \fIVALUE\fR] [\fB\-\-follow\fR]
@@ -247,17 +229,6 @@ or
 .B .
 are bind mounts; other sources are named volumes.
 .TP
-.B \-\-network \fINAME\fR
-Use a named rootless network profile. Implies bridge networking.
-.TP
-.B \-p, \-\-publish \fISPEC\fR
-Publish a port as
-.IR [hostIP:]hostPort:containerPort[/tcp|/udp] .
-Requires rootless bridge networking.
-.TP
-.B \-\-dns \fIIP\fR
-Add a nameserver. May be repeated.
-.TP
 .B \-\-restart \fIPOLICY\fR
 Set a restart policy:
 .BR no ,
@@ -291,44 +262,14 @@ Set an environment variable. May be repeated.
 .B \-\-user \fIUID\fR[:\fIGID\fR]
 Run as a numeric user inside the container.
 .TP
-.B \-\-cap\-add \fICAP\fR
-Add a capability. May be repeated; use
-.B ALL
-for all capabilities.
-.TP
-.B \-\-cap\-drop \fICAP\fR
-Drop a capability. May be repeated; use
-.B ALL
-for all capabilities.
-.TP
-.B \-\-security\-opt \fIOPT\fR
-Set a security option. Currently
-.B seccomp=unconfined
-is supported.
-.TP
 .B \-\-oom\-score\-adj \fIN\fR
 Set the OOM killer score adjustment.
 .TP
-.B \-\-uidmap \fICONTAINER\fR:\fIHOST\fR:\fISIZE\fR
-Add a UID mapping. May be repeated.
-.TP
-.B \-\-gidmap \fICONTAINER\fR:\fIHOST\fR:\fISIZE\fR
-Add a GID mapping. May be repeated.
-.TP
-.B \-\-cgroup\-manager \fIMANAGER\fR
-Use
-.BR auto ,
-.BR cgroupfs ,
-or
-.BR systemd .
-.TP
 .B \-\-net \fIMODE\fR
 Use
-.BR none ,
-.BR host ,
+.BR none
 or
-.BR bridge .
-Bridge networking is rootless-only.
+.BR host .
 .TP
 .B \-\-rootless
 Run in rootless mode.
@@ -371,9 +312,6 @@ Select the crun executable.
 .TP
 .B PIKA_CONMON
 Select the conmon executable.
-.TP
-.B PIKA_PASTA
-Select the pasta executable for rootless bridge networking.
 .SH FILES
 .TP
 .I /run/pika
@@ -411,7 +349,7 @@ pika run --rm --net none alpine:3.20 -- sh -c 'echo hello'
 Manage a detached container:
 .PP
 .nf
-pika run -d --name web --net bridge -p 8080:80 busybox:latest httpd -f -p 80
+pika run -d --name web --net host busybox:latest httpd -f -p 80
 pika container ps
 pika container logs -f web
 pika container exec -it web -- sh
@@ -419,14 +357,11 @@ pika container stop web
 pika container rm web
 .fi
 .PP
-Use named volumes and networks:
+Use a named volume:
 .PP
 .nf
 pika volume create appdata
 pika run --rm -v appdata:/data alpine:3.20 -- sh -c 'echo hello > /data/note'
-pika network create --dns 1.1.1.1 dev
-pika run --rm --network dev alpine:3.20 -- cat /etc/resolv.conf
-pika network rm dev
 .fi
 .PP
 Inspect and monitor:
@@ -454,8 +389,7 @@ the command's exit status is returned where available.
 .SH SEE ALSO
 .BR crun (1),
 .BR conmon (1),
-.BR podman (1),
-.BR systemd (1)
+.BR podman (1)
 .PP
 The full reference is in
 .I DOCS.md

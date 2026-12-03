@@ -12,15 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"text/template"
 	"time"
 
-	"github.com/atharva/pika/core/cgroupfs"
-	"github.com/atharva/pika/core/idmap"
 	"github.com/atharva/pika/core/image"
-	"github.com/atharva/pika/core/network"
 	"github.com/atharva/pika/core/oci"
 	"github.com/atharva/pika/core/runtime"
 	"github.com/atharva/pika/core/runtime/conmon"
@@ -138,13 +134,8 @@ Usage:
   pika volume ls
   pika volume inspect NAME
   pika volume rm [-f] NAME...
-  pika network create [--dns IP] NAME
-  pika network ls
-  pika network inspect NAME
-  pika network rm [-f] NAME...
   pika stats [--no-stream] [ID...]
   pika events [--since DURATION] [--until DURATION] [--follow]
-  pika generate systemd [--name] [--files] ID...
   pika version
   pika help
 
@@ -159,7 +150,6 @@ Common run/create options:
   --pids-limit N         maximum number of processes
   --mount SRC:DST[:ro]   bind mount (repeatable)
   -v, --volume SPEC      named volume or bind mount SRC:DST[:ro] (repeatable)
-  --network NAME         user-defined rootless network (implies bridge)
   --restart POLICY       no, always, unless-stopped, on-failure[:max]
   --health-cmd CMD        health check command run via /bin/sh -c
   --health-interval SEC   health check interval (default 30)
@@ -168,16 +158,8 @@ Common run/create options:
   --health-start-period SEC  health check grace period
   -e, --env KEY=VALUE    environment variable (repeatable)
   --user UID[:GID]       numeric user inside the container
-  --cap-add CAP          add a capability (repeatable, ALL allowed)
-  --cap-drop CAP         drop a capability (repeatable, ALL allowed)
-  --security-opt OPT     security option (seccomp=unconfined)
   --oom-score-adj N      OOM killer score adjustment
-  --uidmap MAP           uid mapping containerID:hostID:size (repeatable)
-  --gidmap MAP           gid mapping containerID:hostID:size (repeatable)
-  --cgroup-manager MGR   auto, cgroupfs, or systemd
-  --net none|host|bridge network mode (default none; bridge is rootless)
-  -p, --publish SPEC     publish port (repeatable; requires rootless --net bridge)
-  --dns IP               nameserver (repeatable)
+  --net none|host        network mode (default none)
   --rootless             run in rootless mode
   -t, --tty              allocate a pseudo-terminal
   -i, --interactive      keep stdin attached
@@ -199,7 +181,6 @@ type runOptions struct {
 	pidsLimit         int64
 	mounts            mountList
 	volumes           volumeList
-	network           string
 	restart           string
 	healthCmd         string
 	healthInterval    int
@@ -209,16 +190,8 @@ type runOptions struct {
 	noHealthcheck     bool
 	env               stringList
 	user              string
-	capAdd            stringList
-	capDrop           stringList
-	securityOpts      stringList
 	oomScoreAdj       int
-	uidMaps           stringList
-	gidMaps           stringList
-	cgroupManager     string
 	netMode           string
-	ports             stringList
-	dns               stringList
 	rootless          bool
 	tty               bool
 	interactive       bool
@@ -240,7 +213,6 @@ func (o *runOptions) register(fs *flagSet) {
 	fs.Var(&o.mounts, "mount", "bind mount source:destination[:ro]")
 	fs.Var(&o.volumes, "volume", "volume or bind mount source:destination[:ro]")
 	fs.Var(&o.volumes, "v", "volume or bind mount source:destination[:ro]")
-	fs.StringVar(&o.network, "network", "", "user-defined network")
 	fs.StringVar(&o.restart, "restart", "no", "restart policy")
 	fs.StringVar(&o.healthCmd, "health-cmd", "", "health check command")
 	fs.IntVar(&o.healthInterval, "health-interval", 30, "health check interval seconds")
@@ -251,18 +223,9 @@ func (o *runOptions) register(fs *flagSet) {
 	fs.Var(&o.env, "env", "environment variable")
 	fs.Var(&o.env, "e", "environment variable")
 	fs.StringVar(&o.user, "user", "", "numeric uid[:gid]")
-	fs.Var(&o.capAdd, "cap-add", "add capability")
-	fs.Var(&o.capDrop, "cap-drop", "drop capability")
-	fs.Var(&o.securityOpts, "security-opt", "security option")
 	fs.IntVar(&o.oomScoreAdj, "oom-score-adj", 0, "OOM score adjustment")
-	fs.Var(&o.uidMaps, "uidmap", "uid mapping containerID:hostID:size")
-	fs.Var(&o.gidMaps, "gidmap", "gid mapping containerID:hostID:size")
-	fs.StringVar(&o.cgroupManager, "cgroup-manager", "auto", "cgroup manager: auto, cgroupfs, systemd")
-	fs.StringVar(&o.netMode, "net", "none", "network mode: none, host, bridge")
-	fs.Var(&o.ports, "publish", "publish port [hostIP:]hostPort:containerPort[/udp]")
-	fs.Var(&o.ports, "p", "publish port [hostIP:]hostPort:containerPort[/udp]")
-	fs.Var(&o.dns, "dns", "nameserver")
-	fs.BoolVar(&o.rootless, "rootless", false, "use a user namespace")
+	fs.StringVar(&o.netMode, "net", "none", "network mode: none, host")
+	fs.BoolVar(&o.rootless, "rootless", false, "run in rootless mode")
 	fs.BoolVar(&o.tty, "tty", false, "allocate a pty")
 	fs.BoolVar(&o.tty, "t", false, "allocate a pty")
 	fs.BoolVar(&o.interactive, "interactive", false, "attach stdin")
@@ -352,8 +315,6 @@ func cmdCreate(args []string) int {
 		s.LogPath = state.LogPath(dir)
 		s.InitPid = mon.PID
 		s.MonitorPid = mon.ConmonPID
-		s.NetNS = c.NetNSPath
-		s.PastaPID = readPID(filepath.Join(dir, "pasta.pid"))
 		return nil
 	}); err != nil {
 		mon.Release()
@@ -372,15 +333,6 @@ func startMonitor(root, dir string, c *spec.Config, attachStdin bool) (*conmon.M
 	if err != nil {
 		return nil, err
 	}
-	var netOpts *conmon.NetworkOptions
-	if c.NetMode == "bridge" && c.NetNSPath != "" {
-		netOpts = &conmon.NetworkOptions{
-			NetNSPath:    c.NetNSPath,
-			PastaPIDFile: filepath.Join(dir, "pasta.pid"),
-			PastaLogPath: filepath.Join(dir, "pasta.log"),
-			Ports:        c.Ports,
-		}
-	}
 	return conmon.Start(context.Background(), conmon.Options{
 		Runtime:       rt.Binary(),
 		RuntimeRoot:   filepath.Join(root, "crun"),
@@ -394,9 +346,6 @@ func startMonitor(root, dir string, c *spec.Config, attachStdin bool) (*conmon.M
 		ExitDir:       state.ExitDir(dir),
 		TTY:           c.TTY,
 		Stdin:         c.Interactive || attachStdin,
-		Network:       netOpts,
-		UserNamespace: c.Rootless && (c.UID != 0 || c.GID != 0),
-		SystemdCgroup: c.CgroupManager == "systemd",
 	})
 }
 
@@ -557,7 +506,7 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 		if user == "" && meta.User != "" {
 			user = meta.User
 		}
-		mount, err := store.CreateContainer(id, meta.Digest, len(o.uidMaps) > 0)
+		mount, err := store.CreateContainer(id, meta.Digest)
 		if err != nil {
 			return nil, "", fmt.Errorf("prepare container storage: %w", err)
 		}
@@ -610,48 +559,9 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 	switch netMode {
 	case "", "none":
 		netMode = "none"
-	case "host", "bridge":
+	case "host":
 	default:
 		return nil, "", fmt.Errorf("invalid network mode %q", netMode)
-	}
-	if netMode == "bridge" && !rootless {
-		return nil, "", errors.New("rootful bridge networking is not supported; use --net none or host")
-	}
-	if len(o.ports) > 0 && netMode != "bridge" {
-		return nil, "", errors.New("publishing ports requires --net bridge")
-	}
-	if err := network.ValidatePorts(o.ports); err != nil {
-		return nil, "", err
-	}
-	networkName := ""
-	netNSPath := ""
-	dns := []string(o.dns)
-	if o.network != "" {
-		if o.netMode != "" && o.netMode != "none" && o.netMode != "bridge" {
-			return nil, "", errors.New("--network cannot be combined with --net " + o.netMode)
-		}
-		def, err := network.Get(o.network)
-		if err != nil {
-			return nil, "", err
-		}
-		if !rootless {
-			return nil, "", errors.New("user-defined networks require rootless mode")
-		}
-		netMode = "bridge"
-		networkName = o.network
-		dns = append(append([]string{}, def.DNS...), dns...)
-	} else if netMode == "bridge" {
-		networkName = "bridge"
-	}
-	if netMode == "bridge" {
-		dns = dedupeStrings(dns)
-		if len(dns) == 0 {
-			dns = []string{"169.254.1.1"}
-		}
-		netNSPath = state.NetNSPath(root, id)
-		if err := os.MkdirAll(state.NetNSDir(root), 0o700); err != nil {
-			return nil, "", err
-		}
 	}
 	name := o.name
 	if name == "" {
@@ -671,45 +581,7 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 	if stopTimeout <= 0 {
 		stopTimeout = 10
 	}
-	uidMaps, err := idmap.Parse(o.uidMaps)
-	if err != nil {
-		return nil, "", err
-	}
-	gidMaps, err := idmap.Parse(o.gidMaps)
-	if err != nil {
-		return nil, "", err
-	}
-	if (len(uidMaps) == 0) != (len(gidMaps) == 0) {
-		return nil, "", errors.New("--uidmap and --gidmap must be used together")
-	}
-	if len(uidMaps) > 0 {
-		if !idmap.Covers(uidMaps, uid) {
-			return nil, "", fmt.Errorf("uidmap does not map container uid %d", uid)
-		}
-		if !idmap.Covers(gidMaps, gid) {
-			return nil, "", fmt.Errorf("gidmap does not map container gid %d", gid)
-		}
-		wrapped := rootless && (netMode == "bridge" || uid != 0 || gid != 0)
-		if wrapped {
-			subuid, err := idmap.SubRanges("/etc/subuid", os.Geteuid())
-			if err != nil && !os.IsNotExist(err) {
-				return nil, "", err
-			}
-			subgid, err := idmap.SubRanges("/etc/subgid", os.Geteuid())
-			if err != nil && !os.IsNotExist(err) {
-				return nil, "", err
-			}
-			uidMaps, err = idmap.Translate(uidMaps, uint32(os.Geteuid()), subuid)
-			if err != nil {
-				return nil, "", err
-			}
-			gidMaps, err = idmap.Translate(gidMaps, uint32(os.Getegid()), subgid)
-			if err != nil {
-				return nil, "", err
-			}
-		}
-	}
-	cgroupManager, cgroupsPath, err := resolveCgroups(rootless, o.cgroupManager, id)
+	cgroupsPath, err := resolveCgroups(rootless, id)
 	if err != nil {
 		return nil, "", err
 	}
@@ -733,46 +605,30 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 			Retries:     o.healthRetries,
 		}
 	}
-	seccompOff := false
-	for _, opt := range o.securityOpts {
-		switch strings.ToLower(strings.TrimSpace(opt)) {
-		case "seccomp=unconfined":
-			seccompOff = true
-		default:
-			return nil, "", fmt.Errorf("unknown security option %q", opt)
-		}
-	}
-
 	mounts, err := resolveMounts(store, &o.mounts, &o.volumes)
 	if err != nil {
 		return nil, "", err
 	}
 	cfg := &spec.Config{
-		ID:            id,
-		Name:          name,
-		Rootfs:        rootfs,
-		Args:          cmdArgs,
-		Env:           env,
-		Cwd:           cwd,
-		Hostname:      hostname,
-		User:          user,
-		UID:           uid,
-		GID:           gid,
-		TTY:           o.tty,
-		Interactive:   o.interactive,
-		ReadOnly:      o.readOnly,
-		Detach:        o.detach,
-		Remove:        o.remove,
-		Rootless:      rootless,
-		CapAdd:        []string(o.capAdd),
-		CapDrop:       []string(o.capDrop),
-		SeccompOff:    seccompOff,
-		OOMScoreAdj:   o.oomScoreAdj,
-		UIDMaps:       uidMaps,
-		GIDMaps:       gidMaps,
-		CgroupManager: cgroupManager,
-		CgroupsPath:   cgroupsPath,
-		Mounts:        mounts,
+		ID:          id,
+		Name:        name,
+		Rootfs:      rootfs,
+		Args:        cmdArgs,
+		Env:         env,
+		Cwd:         cwd,
+		Hostname:    hostname,
+		User:        user,
+		UID:         uid,
+		GID:         gid,
+		TTY:         o.tty,
+		Interactive: o.interactive,
+		ReadOnly:    o.readOnly,
+		Detach:      o.detach,
+		Remove:      o.remove,
+		Rootless:    rootless,
+		OOMScoreAdj: o.oomScoreAdj,
+		CgroupsPath: cgroupsPath,
+		Mounts:      mounts,
 		Resources: spec.Resources{
 			MemoryBytes: mem,
 			MemorySwap:  swap,
@@ -781,10 +637,6 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 			PidsLimit:   o.pidsLimit,
 		},
 		NetMode:       netMode,
-		Network:       networkName,
-		NetNSPath:     netNSPath,
-		Ports:         []string(o.ports),
-		DNS:           dns,
 		Image:         imageRef,
 		RestartPolicy: restartPolicy,
 		RestartMax:    restartMax,
@@ -817,19 +669,6 @@ func createContainer(o *runOptions, pos []string) (*spec.Config, string, error) 
 	recordEvent(root, "create", st, nil)
 	success = true
 	return cfg, dir, nil
-}
-
-func dedupeStrings(in []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(in))
-	for _, value := range in {
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	return out
 }
 
 func mergeEnv(base []string, extra []string) []string {
@@ -890,7 +729,6 @@ func cmdStart(args []string) int {
 	monitorPid := st.MonitorPid
 	if monitorPid == 0 || !state.Alive(monitorPid) {
 		stopSupervisor(root, st.ID)
-		cleanupNetwork(st, dir)
 		_ = os.Remove(state.NoRestartPath(dir))
 		_ = rt.Delete(ctx, st.ID, true)
 		_ = os.Remove(state.PIDPath(dir))
@@ -923,8 +761,6 @@ func cmdStart(args []string) int {
 		s.LogPath = state.LogPath(dir)
 		s.InitPid = pid
 		s.MonitorPid = monitorPid
-		s.NetNS = c.NetNSPath
-		s.PastaPID = readPID(filepath.Join(dir, "pasta.pid"))
 		s.ExitCode = 0
 		s.Error = ""
 		s.Started = time.Now()
@@ -936,49 +772,11 @@ func cmdStart(args []string) int {
 	return 0
 }
 
-func resolveCgroups(rootless bool, manager, id string) (string, string, error) {
-	switch manager {
-	case "", "auto":
-		if rootless && systemdAvailable() {
-			manager = "systemd"
-		} else {
-			manager = "cgroupfs"
-		}
-	case "cgroupfs", "systemd":
-	default:
-		return "", "", fmt.Errorf("invalid cgroup manager %q", manager)
-	}
-	if manager == "systemd" {
-		slice := "system.slice"
-		if rootless {
-			slice = "user.slice"
-		}
-		return manager, slice + ":pika:" + id, nil
-	}
+func resolveCgroups(rootless bool, id string) (string, error) {
 	if rootless {
-		return manager, "", nil
+		return "", nil
 	}
-	return manager, "pika/" + id, nil
-}
-
-func systemdAvailable() bool {
-	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
-		return false
-	}
-	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-	if runtimeDir == "" {
-		runtimeDir = fmt.Sprintf("/run/user/%d", os.Geteuid())
-	}
-	_, err := os.Stat(filepath.Join(runtimeDir, "systemd/private"))
-	return err == nil
-}
-
-func userNeedsMappedIDs(user string) bool {
-	uid, gid, err := spec.ParseUser(user)
-	if err != nil {
-		return false
-	}
-	return uid != 0 || gid != 0
+	return "pika/" + id, nil
 }
 
 // startContainer builds an OCI bundle and runs it through crun.
@@ -1021,8 +819,6 @@ func startContainer(root, id string, foreground, detach bool) (int, error) {
 			s.LogPath = state.LogPath(dir)
 			s.InitPid = mon.PID
 			s.MonitorPid = mon.ConmonPID
-			s.NetNS = c.NetNSPath
-			s.PastaPID = readPID(filepath.Join(dir, "pasta.pid"))
 			s.ExitCode = 0
 			s.Error = ""
 			s.Started = time.Now()
@@ -1059,8 +855,6 @@ func startContainer(root, id string, foreground, detach bool) (int, error) {
 		s.LogPath = state.LogPath(dir)
 		s.InitPid = mon.PID
 		s.MonitorPid = mon.ConmonPID
-		s.NetNS = c.NetNSPath
-		s.PastaPID = readPID(filepath.Join(dir, "pasta.pid"))
 		s.ExitCode = 0
 		s.Error = ""
 		s.Started = time.Now()
@@ -1090,9 +884,7 @@ func startContainer(root, id string, foreground, detach bool) (int, error) {
 }
 
 func destroyContainer(root, id string) error {
-	dir := state.Dir(root, id)
 	st, loadErr := state.Load(root, id)
-	cleanupNetwork(st, dir)
 	if loadErr == nil {
 		if err := cleanupStorage(st); err != nil {
 			return fmt.Errorf("clean storage for %s: %w", id, err)
@@ -1104,44 +896,6 @@ func destroyContainer(root, id string) error {
 	return os.RemoveAll(state.Dir(root, id))
 }
 
-func cleanupNetwork(st *state.State, dir string) {
-	netns := ""
-	if st != nil {
-		netns = st.NetNS
-	}
-	if netns == "" {
-		if c, err := spec.Load(dir); err == nil {
-			netns = c.NetNSPath
-		}
-	}
-	pidfile := filepath.Join(dir, "pasta.pid")
-	pid := readPID(pidfile)
-	if pid == 0 && st != nil {
-		pid = st.PastaPID
-	}
-	if pid > 0 && pastaProcess(pid, pidfile) {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-		for i := 0; i < 20 && pastaProcess(pid, pidfile); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if pastaProcess(pid, pidfile) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	if netns != "" {
-		_ = os.Remove(netns)
-	}
-}
-
-func pastaProcess(pid int, pidfile string) bool {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return false
-	}
-	cmdline := strings.ReplaceAll(string(data), "\x00", " ")
-	return strings.Contains(cmdline, "pasta") && strings.Contains(cmdline, pidfile)
-}
-
 func cleanupStorage(st *state.State) error {
 	if st == nil {
 		return nil
@@ -1151,15 +905,6 @@ func cleanupStorage(st *state.State) error {
 		root = storage.DefaultRoot()
 	}
 	return storage.New(root).RemoveContainer(st.ID)
-}
-
-func readPID(path string) int {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	return pid
 }
 
 func readExitCode(root string, st *state.State) (int, bool) {
@@ -1189,14 +934,13 @@ func cmdPS(args []string) int {
 		return 1
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "CONTAINER ID\tIMAGE\tCOMMAND\tCREATED\tSTATUS\tPORTS\tNAMES")
+	fmt.Fprintln(w, "CONTAINER ID\tIMAGE\tCOMMAND\tCREATED\tSTATUS\tNAMES")
 	for _, st := range list {
 		if !*all && st.Status != state.StatusRunning {
 			continue
 		}
 		imageRef := "-"
 		command := "-"
-		ports := ""
 		created := st.Created
 		if c, err := spec.Load(state.Dir(root, st.ID)); err == nil {
 			if c.Image != "" {
@@ -1205,13 +949,12 @@ func cmdPS(args []string) int {
 			if len(c.Args) > 0 {
 				command = strings.Join(c.Args, " ")
 			}
-			ports = formatPorts(c.Ports)
 			if !c.Created.IsZero() {
 				created = c.Created
 			}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			shortID(st.ID), imageRef, command, formatAge(created), containerStatus(st), ports, st.Name)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			shortID(st.ID), imageRef, command, formatAge(created), containerStatus(st), st.Name)
 	}
 	w.Flush()
 	return 0
@@ -1344,7 +1087,7 @@ func cmdInspect(args []string) int {
 func readCgroup(st *state.State) map[string]string {
 	entries := []string{"cpu.stat", "memory.current", "memory.events", "pids.current", "pids.events"}
 	if st != nil && st.InitPid > 0 {
-		if out := cgroupfs.ReadFiles(st.InitPid, entries); len(out) > 0 {
+		if out := readCgroupFiles(st.InitPid, entries); len(out) > 0 {
 			return out
 		}
 	}

@@ -96,7 +96,7 @@ func TestContainerStorageLifecycle(t *testing.T) {
 	if _, err := store.BuildSnapshot(manifest, []string{digest}, []byte(`{"ref":"test"}`)); err != nil {
 		t.Fatal(err)
 	}
-	m, err := store.CreateContainer("abc", manifest, false)
+	m, err := store.CreateContainer("abc", manifest)
 	if err != nil {
 		t.Fatal(err)
 	}

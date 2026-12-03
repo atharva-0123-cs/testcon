@@ -21,7 +21,6 @@ func TestRootCommandRoutesAliases(t *testing.T) {
 		{[]string{"image", "ls"}, "list"},
 		{[]string{"image", "remove"}, "rm"},
 		{[]string{"volume", "list"}, "ls"},
-		{[]string{"network", "list"}, "ls"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.args[0]+"/"+tt.args[len(tt.args)-1], func(t *testing.T) {
@@ -41,7 +40,7 @@ func TestRootCommandIncludesImplementedCommands(t *testing.T) {
 	for _, name := range []string{
 		"run", "create", "start", "restart", "ps", "logs", "attach", "inspect",
 		"stop", "kill", "rm", "exec", "pull", "images", "rmi", "import",
-		"volume", "network", "stats", "events", "generate", "image",
+		"volume", "stats", "events", "image",
 		"container", "version",
 	} {
 		if _, _, err := root.Find([]string{name}); err != nil {

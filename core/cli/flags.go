@@ -17,7 +17,6 @@ func runFlags(cmd *cobra.Command) {
 	fs.Int64("pids-limit", 0, "process limit")
 	fs.StringArray("mount", nil, "bind mount source:destination[:ro]")
 	fs.StringArrayP("volume", "v", nil, "volume or bind mount source:destination[:ro]")
-	fs.String("network", "", "user-defined network")
 	fs.String("restart", "no", "restart policy")
 	fs.String("health-cmd", "", "health check command")
 	fs.Int("health-interval", 30, "health check interval seconds")
@@ -27,24 +26,16 @@ func runFlags(cmd *cobra.Command) {
 	fs.Bool("no-healthcheck", false, "disable the health check")
 	fs.StringArrayP("env", "e", nil, "environment variable")
 	fs.String("user", "", "numeric uid[:gid]")
-	fs.StringArray("cap-add", nil, "add capability")
-	fs.StringArray("cap-drop", nil, "drop capability")
-	fs.StringArray("security-opt", nil, "security option")
 	fs.Int("oom-score-adj", 0, "OOM score adjustment")
-	fs.StringArray("uidmap", nil, "uid mapping containerID:hostID:size")
-	fs.StringArray("gidmap", nil, "gid mapping containerID:hostID:size")
-	fs.String("cgroup-manager", "auto", "cgroup manager: auto, cgroupfs, systemd")
-	fs.String("net", "none", "network mode: none, host, bridge")
-	fs.StringArrayP("publish", "p", nil, "publish port [hostIP:]hostPort:containerPort[/udp]")
-	fs.StringArray("dns", nil, "nameserver")
-	fs.Bool("rootless", false, "use a user namespace")
+	fs.String("net", "none", "network mode: none, host")
+	fs.Bool("rootless", false, "run in rootless mode")
 	fs.BoolP("tty", "t", false, "allocate a pty")
 	fs.BoolP("interactive", "i", false, "attach stdin")
 	fs.BoolP("detach", "d", false, "run in background")
 	fs.Bool("rm", false, "remove the foreground container when it exits")
 	fs.Bool("read-only", false, "read-only rootfs")
 	fs.Int("stop-timeout", 10, "graceful stop seconds")
-	hiddenAliases(fs, "volume", "env", "publish", "tty", "interactive", "detach")
+	hiddenAliases(fs, "volume", "env", "tty", "interactive", "detach")
 }
 
 func psFlags(cmd *cobra.Command) {
@@ -108,15 +99,6 @@ func volumeRmFlags(cmd *cobra.Command) {
 	hiddenAliases(cmd.Flags(), "force")
 }
 
-func networkCreateFlags(cmd *cobra.Command) {
-	cmd.Flags().StringArray("dns", nil, "DNS server")
-}
-
-func networkRmFlags(cmd *cobra.Command) {
-	cmd.Flags().BoolP("force", "f", false, "ignore missing networks")
-	hiddenAliases(cmd.Flags(), "force")
-}
-
 func statsFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("no-stream", false, "print one sample and exit")
 }
@@ -126,11 +108,6 @@ func eventsFlags(cmd *cobra.Command) {
 	cmd.Flags().String("until", "", "show events before this duration or timestamp")
 	cmd.Flags().BoolP("follow", "f", false, "follow events")
 	hiddenAliases(cmd.Flags(), "follow")
-}
-
-func generateSystemdFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("name", false, "use the container name in ExecStart")
-	cmd.Flags().Bool("files", false, "write unit files instead of printing them")
 }
 
 // hiddenAliases keeps the old stdlib-flag spellings such as --i and --f working

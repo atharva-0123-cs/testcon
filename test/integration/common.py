@@ -3,13 +3,11 @@
 
 import json
 import os
-import pwd
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,7 +24,6 @@ class Harness:
         self.passes = 0
         self.names = []
         self.volumes = []
-        self.networks = []
         self.tmp = Path(tempfile.mkdtemp(prefix=f"pika-{prefix}-"))
         os.chdir(ROOT)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -113,48 +110,7 @@ class Harness:
             self.pika("rm", "-f", name)
         for volume in self.volumes:
             self.pika("volume", "rm", "-f", volume)
-        for network in self.networks:
-            self.pika("network", "rm", "-f", network)
         shutil.rmtree(self.tmp, ignore_errors=True)
-
-
-def state_root():
-    if value := os.environ.get("PIKA_ROOT"):
-        return Path(value)
-    if os.geteuid() == 0:
-        return Path("/run/pika")
-    if value := os.environ.get("XDG_RUNTIME_DIR"):
-        return Path(value) / "pika"
-    return Path(tempfile.gettempdir()) / f"pika-{os.geteuid()}"
-
-
-def subid(path, user=None):
-    if user is None:
-        user = pwd.getpwuid(os.getuid()).pw_name
-    try:
-        lines = Path(path).read_text().splitlines()
-    except OSError:
-        return ""
-    for line in lines:
-        fields = line.split(":")
-        if len(fields) >= 2 and fields[0] == user:
-            return fields[1]
-    return ""
-
-
-def process_matching(pattern):
-    proc = subprocess.run(
-        ["pgrep", "-f", pattern],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return proc.returncode == 0
-
-
-def fetch(port):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as response:
-        return response.read().decode().strip()
 
 
 def run_suite(prefix, label, body):

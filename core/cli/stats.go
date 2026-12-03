@@ -6,7 +6,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/atharva/pika/core/cgroupfs"
 	"github.com/atharva/pika/core/state"
 )
 
@@ -17,7 +16,7 @@ type statSample struct {
 
 type statRow struct {
 	st    *state.State
-	stats cgroupfs.Stats
+	stats cgroupStats
 	since statSample
 	at    statSample
 }
@@ -80,7 +79,7 @@ func collectStats(root string, ids []string) []statRow {
 		}
 		row := statRow{st: st}
 		if st.Status == state.StatusRunning {
-			stats, err := cgroupfs.ReadStats(st.InitPid)
+			stats, err := readCgroupStats(st.InitPid)
 			if err == nil {
 				row.stats = stats
 				row.at = statSample{usage: stats.CPUUsageUsec, at: time.Now()}

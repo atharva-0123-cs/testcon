@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/atharva/pika/core/network"
 )
 
 const (
@@ -40,17 +38,6 @@ type Options struct {
 	ExitDir       string
 	TTY           bool
 	Stdin         bool
-	Network       *NetworkOptions
-	UserNamespace bool
-	SystemdCgroup bool
-}
-
-// NetworkOptions configures a rootless netns and pasta before conmon starts.
-type NetworkOptions struct {
-	NetNSPath    string
-	PastaPIDFile string
-	PastaLogPath string
-	Ports        []string
 }
 
 // Monitor is a running conmon process.
@@ -103,9 +90,6 @@ func Start(ctx context.Context, opts Options) (*Monitor, error) {
 		return nil, errors.New("conmon: empty runtime path")
 	}
 	dirs := []string{opts.SocketDir, opts.ExitDir, filepath.Dir(opts.LogPath), filepath.Dir(opts.ConmonPIDFile), filepath.Dir(opts.PIDFile)}
-	if opts.Network != nil {
-		dirs = append(dirs, filepath.Dir(opts.Network.NetNSPath), filepath.Dir(opts.Network.PastaPIDFile), filepath.Dir(opts.Network.PastaLogPath))
-	}
 	for _, dir := range dirs {
 		if dir != "" {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -156,14 +140,8 @@ func Start(ctx context.Context, opts Options) (*Monitor, error) {
 		"--exit-dir", opts.ExitDir,
 		"--sync",
 	}
-	if opts.SystemdCgroup {
-		args = append(args, "--systemd-cgroup")
-	}
 	if opts.RuntimeRoot != "" {
 		args = append(args, "--runtime-arg", "--root="+opts.RuntimeRoot)
-	}
-	if opts.SystemdCgroup {
-		args = append(args, "--runtime-arg", "--systemd-cgroup")
 	}
 	if opts.TTY {
 		args = append(args, "--terminal")
@@ -172,46 +150,7 @@ func Start(ctx context.Context, opts Options) (*Monitor, error) {
 		args = append(args, "--stdin")
 	}
 
-	binary := opts.Binary
-	if opts.Network != nil || opts.UserNamespace {
-		if _, err := exec.LookPath("newuidmap"); err != nil {
-			return nil, errors.New("rootless user namespaces require newuidmap")
-		}
-		if _, err := exec.LookPath("newgidmap"); err != nil {
-			return nil, errors.New("rootless user namespaces require newgidmap")
-		}
-		unshare, err := exec.LookPath("unshare")
-		if err != nil {
-			return nil, fmt.Errorf("rootless user namespaces require unshare: %w", err)
-		}
-		if opts.Network != nil {
-			for _, tool := range []string{"nsenter", "ip", "mount"} {
-				if _, err := exec.LookPath(tool); err != nil {
-					return nil, fmt.Errorf("rootless networking requires %s: %w", tool, err)
-				}
-			}
-			pastaCmd, err := network.PastaCommand(opts.Network.PastaPIDFile, opts.Network.PastaLogPath, opts.Network.Ports)
-			if err != nil {
-				return nil, err
-			}
-			wrapped := []string{
-				"--user", "--map-root-user", "--map-auto", "--mount", "--propagation", "private", "--",
-				"/bin/sh", "-c", network.RootlessNetNSScript, "pika-netns",
-				pastaCmd, opts.Network.NetNSPath, opts.Network.PastaPIDFile, opts.Network.PastaLogPath,
-				opts.Binary,
-			}
-			wrapped = append(wrapped, args...)
-			binary, args = unshare, wrapped
-		} else {
-			wrapped := []string{
-				"--user", "--map-root-user", "--map-auto", "--mount", "--propagation", "private", "--",
-				opts.Binary,
-			}
-			wrapped = append(wrapped, args...)
-			binary, args = unshare, wrapped
-		}
-	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := exec.CommandContext(ctx, opts.Binary, args...)
 	cmd.Env = append(os.Environ(), "_OCI_SYNCPIPE=3", "_OCI_STARTPIPE=4")
 	syncFile := os.NewFile(uintptr(syncChild), "sync")
 	startFile := os.NewFile(uintptr(startChild), "start")
@@ -247,16 +186,6 @@ func Start(ctx context.Context, opts Options) (*Monitor, error) {
 	syncParent = -1
 	if err != nil {
 		kill(cmd)
-		if opts.Network != nil {
-			if data, readErr := os.ReadFile(opts.Network.PastaLogPath); readErr == nil && len(data) > 0 {
-				msg := strings.TrimSpace(string(data))
-				if len(msg) > 800 {
-					msg = msg[len(msg)-800:]
-				}
-				return nil, fmt.Errorf("%w (network helper log: %s): %s", err, opts.Network.PastaLogPath, msg)
-			}
-			return nil, fmt.Errorf("%w (network helper log: %s)", err, opts.Network.PastaLogPath)
-		}
 		return nil, err
 	}
 	m := &Monitor{

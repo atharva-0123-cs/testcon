@@ -76,8 +76,7 @@ func newRootCommand() *cobra.Command {
 		containerCommand(),
 		imageCommand(),
 		volumeCommand(),
-		networkCommand(),
-		generateCommand(),
+
 		superviseCommand(),
 		versionCommand(),
 	)
@@ -186,35 +185,6 @@ func volumeCommand() *cobra.Command {
 		leafCommand("ls", "List volumes", cmdVolumeList, "list"),
 		leafCommand("inspect", "Display the configuration of a volume", cmdVolumeInspect),
 		flagCommand("rm", "Remove one or more volumes", volumeRmFlags, cmdVolumeRm, "remove"),
-	)
-	return cmd
-}
-
-func networkCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "network",
-		Short: "Manage networks",
-		Args:  cobra.ArbitraryArgs,
-		RunE:  commandRunE(cmdNetwork),
-	}
-	cmd.AddCommand(
-		flagCommand("create", "Create a network", networkCreateFlags, cmdNetworkCreate),
-		leafCommand("ls", "List networks", cmdNetworkList, "list"),
-		leafCommand("inspect", "Display the configuration of a network", cmdNetworkInspect),
-		flagCommand("rm", "Remove one or more networks", networkRmFlags, cmdNetworkRm, "remove"),
-	)
-	return cmd
-}
-
-func generateCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "generate",
-		Short: "Generate structured data",
-		Args:  cobra.ArbitraryArgs,
-		RunE:  commandRunE(cmdGenerate),
-	}
-	cmd.AddCommand(
-		flagCommand("systemd", "Generate systemd units for containers", generateSystemdFlags, cmdGenerateSystemd),
 	)
 	return cmd
 }

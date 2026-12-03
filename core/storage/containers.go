@@ -13,7 +13,6 @@ import (
 	"github.com/containers/storage/pkg/idtools"
 
 	"github.com/atharva/pika/core/archive"
-	"github.com/atharva/pika/core/idmap"
 )
 
 // DefaultRunRoot returns the runtime directory used by containers/storage.
@@ -48,8 +47,12 @@ func (s *Store) containersStore() (cstorage.Store, error) {
 		RunRoot:         s.RunRoot,
 		GraphDriverName: containerDriver(),
 	}
-	if os.Geteuid() != 0 {
-		opts.UIDMap, opts.GIDMap = rootlessIDMaps()
+	if uid := os.Geteuid(); uid != 0 {
+		// containers/storage needs an ownership mapping even when Pika itself
+		// does not create a user namespace. Map container root to the invoking
+		// user so layer files can be created and removed without privileges.
+		opts.UIDMap = []idtools.IDMap{{ContainerID: 0, HostID: uid, Size: 1}}
+		opts.GIDMap = []idtools.IDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}}
 	}
 	store, err := cstorage.GetStore(opts)
 	if err != nil && os.Geteuid() == 0 && os.Getenv("PIKA_STORAGE_DRIVER") == "" && opts.GraphDriverName != "vfs" {
@@ -81,7 +84,7 @@ func containerDriver() string {
 // container. Overlay-based stores use the image's top layer as a copy-on-write
 // parent. The rootless vfs driver cannot create a parented layer without a
 // user namespace, so it gets a private full copy instead.
-func (s *Store) CreateContainer(id, imageDigest string, mappedIDs bool) (*ContainerMount, error) {
+func (s *Store) CreateContainer(id, imageDigest string) (*ContainerMount, error) {
 	if err := s.Ensure(); err != nil {
 		return nil, err
 	}
@@ -133,16 +136,6 @@ func (s *Store) CreateContainer(id, imageDigest string, mappedIDs bool) (*Contai
 			return nil, err
 		}
 	}
-	if mappedIDs && cs.GraphDriverName() == "overlay" {
-		// A rootful container with custom UID/GID maps runs its setup inside a
-		// user namespace. containers/storage keeps overlay layer directories
-		// 0700, which blocks the mapped root from resolving the rootfs path.
-		for _, dir := range []string{filepath.Dir(rootfs), filepath.Dir(filepath.Dir(rootfs))} {
-			if err := os.Chmod(dir, 0o711); err != nil {
-				return nil, fmt.Errorf("make storage path traversable: %w", err)
-			}
-		}
-	}
 	ok = true
 	return &ContainerMount{Driver: cs.GraphDriverName(), Rootfs: rootfs, LayerID: id}, nil
 }
@@ -160,19 +153,6 @@ func (s *Store) RemoveContainer(id string) error {
 		return fmt.Errorf("delete storage container %s: %w", id, err)
 	}
 	return nil
-}
-
-func rootlessIDMaps() ([]idtools.IDMap, []idtools.IDMap) {
-	uid, gid := os.Geteuid(), os.Getegid()
-	uidMaps := []idtools.IDMap{{ContainerID: 0, HostID: uid, Size: 1}}
-	gidMaps := []idtools.IDMap{{ContainerID: 0, HostID: gid, Size: 1}}
-	if ranges, err := idmap.SubRanges("/etc/subuid", uid); err == nil && len(ranges) > 0 {
-		uidMaps = append(uidMaps, idtools.IDMap{ContainerID: 1, HostID: int(ranges[0][0]), Size: int(ranges[0][1])})
-	}
-	if ranges, err := idmap.SubRanges("/etc/subgid", gid); err == nil && len(ranges) > 0 {
-		gidMaps = append(gidMaps, idtools.IDMap{ContainerID: 1, HostID: int(ranges[0][0]), Size: int(ranges[0][1])})
-	}
-	return uidMaps, gidMaps
 }
 
 func imageStorageID(digest string, layers []string, meta []byte) string {

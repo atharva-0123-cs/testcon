@@ -144,17 +144,6 @@ def body(h):
         h.fail("volume still listed after removal")
     h.ok("named volumes")
 
-    nn = h.name("network")
-    h.networks.append(nn)
-    h.must("network create", "network", "create", "--dns", "1.1.1.1", nn)
-    if not any(line.startswith(nn + " ") for line in h.must("network ls", "network", "ls").stdout.splitlines()):
-        h.fail("network missing from ls")
-    data = json.loads(h.must("network inspect", "network", "inspect", nn).stdout)
-    if not data.get("Name") or data.get("DNS") != ["1.1.1.1"]:
-        h.fail("network inspect")
-    h.must("network rm", "network", "rm", nn)
-    h.ok("user-defined network definitions")
-
     n = h.name("stats")
     h.names.append(n)
     h.must("stats run", "run", "-d", "--name", n, "--net", "none", "alpine:3.20", "--", "sleep", "300")
@@ -214,19 +203,6 @@ def body(h):
     h.must("health rm", "rm", n)
     h.ok("health checks")
 
-    n = h.name("unit")
-    h.names.append(n)
-    h.must("unit create", "create", "--name", n, "--net", "none", "alpine:3.20", "--", "true")
-    unit = h.must("systemd unit", "generate", "systemd", "--name", n).stdout
-    if f'start "{n}"' not in unit:
-        h.fail("systemd ExecStart")
-    if "PIDFile=" not in unit:
-        h.fail("systemd PIDFile")
-    if "WantedBy=multi-user.target" not in unit:
-        h.fail("systemd target")
-    h.must("unit rm", "rm", n)
-    h.ok("systemd unit generation")
-
     data = json.loads(h.must("image metadata", "image", "inspect", "alpine:3.20").stdout)
     if not (data.get("size", 0) > 0 and data.get("architecture") and data.get("os")):
         h.fail("image metadata")
@@ -260,42 +236,13 @@ def body(h):
     h.ok("user and capabilities")
 
     out = h.must(
-        "seccomp",
-        "run", "--rm", "--net", "none", "alpine:3.20", "--",
-        "sh", "-c", "busybox unshare -U true 2>&1; echo rc=$?",
-    ).stdout
-    if "Operation not permitted" not in out:
-        h.fail(f"seccomp did not deny unshare: {out}")
-    if "rc=1" not in out:
-        h.fail(f"unshare unexpectedly succeeded: {out}")
-    out = h.must(
-        "seccomp unconfined",
-        "run", "--rm", "--net", "none", "--security-opt", "seccomp=unconfined", "alpine:3.20", "--",
-        "sh", "-c", "busybox unshare -U true && echo unshare-ok",
-    ).stdout
-    if "unshare-ok" not in out:
-        h.fail(f"seccomp=unconfined did not allow unshare: {out}")
-    out = h.must(
         "rlimits",
         "run", "--rm", "--net", "none", "alpine:3.20", "--",
         "sh", "-c", "ulimit -n; ulimit -c",
     ).stdout.strip()
     if out != "1024\n0":
         h.fail(f"unexpected rlimits: {out}")
-    h.ok("seccomp and rlimits")
-
-    out = h.must(
-        "custom UID/GID mappings",
-        "run", "--rm", "--net", "none",
-        "--uidmap", "0:100000:65536", "--gidmap", "0:100000:65536",
-        "alpine:3.20", "--",
-        "sh", "-c", 'id -u; grep -E "^ *0 +100000 +65536$" /proc/self/uid_map >/dev/null && echo map-ok',
-    ).stdout
-    if not re.search(r"(?m)^0$", out):
-        h.fail(f"mapped uid: {out}")
-    if "map-ok" not in out:
-        h.fail(f"uid_map not applied: {out}")
-    h.ok("custom UID/GID mappings")
+    h.ok("rlimits")
 
     code = h.pika(
         "run", "--rm", "--net", "none", "--memory", "32m",
@@ -381,8 +328,6 @@ def body(h):
         h.fail("exec command")
     h.must("exec rm", "rm", "-f", n)
     h.ok("exec")
-
-    print("skip - rootful bridge networking is out of scope (rootless pasta bridge: make rootless-integration)")
 
 
 if __name__ == "__main__":

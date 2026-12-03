@@ -161,11 +161,9 @@ func shouldRestart(c *spec.Config, code int) bool {
 	}
 }
 
-// prepareRestart removes stale runtime and network state before a new start.
+// prepareRestart removes stale runtime state before a new start.
 func prepareRestart(root, id string) error {
 	dir := state.Dir(root, id)
-	st, _ := state.Load(root, id)
-	cleanupNetwork(st, dir)
 	if rt, err := crun.New(root); err == nil {
 		_ = rt.Delete(context.Background(), id, true)
 	}

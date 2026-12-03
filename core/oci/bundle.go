@@ -9,8 +9,6 @@ import (
 
 	oci "github.com/opencontainers/runtime-spec/specs-go"
 
-	"github.com/atharva/pika/core/caps"
-	"github.com/atharva/pika/core/seccomp"
 	pika "github.com/atharva/pika/core/spec"
 )
 
@@ -44,10 +42,6 @@ func Build(containerDir string, c *pika.Config) (string, error) {
 		return "", err
 	}
 
-	cs, err := capabilities(c)
-	if err != nil {
-		return "", err
-	}
 	mounts, err := containerMounts(c, rootfs)
 	if err != nil {
 		return "", err
@@ -65,7 +59,6 @@ func Build(containerDir string, c *pika.Config) (string, error) {
 			Args:            c.Args,
 			Env:             c.Env,
 			Cwd:             c.Cwd,
-			Capabilities:    cs,
 			NoNewPrivileges: true,
 			OOMScoreAdj:     &c.OOMScoreAdj,
 			Rlimits: []oci.POSIXRlimit{
@@ -80,16 +73,11 @@ func Build(containerDir string, c *pika.Config) (string, error) {
 			ReadonlyPaths: defaultReadonlyPaths(),
 			Resources:     resources(c),
 			CgroupsPath:   cgroupsPath(c),
-			UIDMappings:   idMappings(c.UIDMaps),
-			GIDMappings:   idMappings(c.GIDMaps),
 		},
 		Annotations: map[string]string{
 			"pika.id":   c.ID,
 			"pika.name": c.Name,
 		},
-	}
-	if !c.SeccompOff {
-		s.Linux.Seccomp = seccomp.Default()
 	}
 	if s.Process.Cwd == "" {
 		s.Process.Cwd = "/"
@@ -118,39 +106,16 @@ func hostname(c *pika.Config) string {
 	return "pika"
 }
 
-func capabilities(c *pika.Config) (*oci.LinuxCapabilities, error) {
-	set, err := caps.Resolve(c.CapAdd, c.CapDrop, c.UID)
-	if err != nil {
-		return nil, err
-	}
-	names := caps.Names(set)
-	return &oci.LinuxCapabilities{
-		Bounding:    names,
-		Effective:   names,
-		Permitted:   names,
-		Ambient:     names,
-		Inheritable: nil,
-	}, nil
-}
-
 func namespaces(c *pika.Config) []oci.LinuxNamespace {
-	var out []oci.LinuxNamespace
-	if len(c.UIDMaps) > 0 || len(c.GIDMaps) > 0 {
-		out = append(out, oci.LinuxNamespace{Type: oci.UserNamespace})
+	out := []oci.LinuxNamespace{
+		{Type: oci.PIDNamespace},
+		{Type: oci.IPCNamespace},
+		{Type: oci.UTSNamespace},
+		{Type: oci.MountNamespace},
+		{Type: oci.CgroupNamespace},
 	}
-	out = append(out,
-		oci.LinuxNamespace{Type: oci.PIDNamespace},
-		oci.LinuxNamespace{Type: oci.IPCNamespace},
-		oci.LinuxNamespace{Type: oci.UTSNamespace},
-		oci.LinuxNamespace{Type: oci.MountNamespace},
-		oci.LinuxNamespace{Type: oci.CgroupNamespace},
-	)
 	if c.NetMode != "host" {
-		ns := oci.LinuxNamespace{Type: oci.NetworkNamespace}
-		if c.NetNSPath != "" {
-			ns.Path = c.NetNSPath
-		}
-		out = append(out, ns)
+		out = append(out, oci.LinuxNamespace{Type: oci.NetworkNamespace})
 	}
 	return out
 }
@@ -299,21 +264,6 @@ func cgroupsPath(c *pika.Config) string {
 	return "pika/" + c.ID
 }
 
-func idMappings(maps []pika.IDMap) []oci.LinuxIDMapping {
-	if len(maps) == 0 {
-		return nil
-	}
-	out := make([]oci.LinuxIDMapping, 0, len(maps))
-	for _, m := range maps {
-		out = append(out, oci.LinuxIDMapping{
-			ContainerID: m.ContainerID,
-			HostID:      m.HostID,
-			Size:        m.Size,
-		})
-	}
-	return out
-}
-
 func devices() []oci.LinuxDeviceCgroup {
 	return []oci.LinuxDeviceCgroup{{Allow: false, Access: "rwm"}}
 }
@@ -327,28 +277,15 @@ func prepareRuntimeFiles(c *pika.Config, rootfs string) error {
 	if err := os.WriteFile(filepath.Join(etc, "hostname"), []byte(host+"\n"), 0o644); err != nil {
 		return err
 	}
-	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost\n"
-	if c.NetIP != "" {
-		hosts += c.NetIP + "\t" + host + "\n"
-	} else {
-		hosts += "127.0.0.1\t" + host + "\n"
-	}
+	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost\n127.0.0.1\t" + host + "\n"
 	if err := os.WriteFile(filepath.Join(etc, "hosts"), []byte(hosts), 0o644); err != nil {
 		return err
 	}
-	var resolv strings.Builder
-	if len(c.DNS) == 0 {
-		if data, err := os.ReadFile("/etc/resolv.conf"); err == nil {
-			resolv.Write(data)
-		} else {
-			resolv.WriteString("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-		}
-	} else {
-		for _, d := range c.DNS {
-			resolv.WriteString("nameserver " + d + "\n")
-		}
+	resolv, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		resolv = []byte("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
 	}
-	return os.WriteFile(filepath.Join(etc, "resolv.conf"), []byte(resolv.String()), 0o644)
+	return os.WriteFile(filepath.Join(etc, "resolv.conf"), resolv, 0o644)
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {

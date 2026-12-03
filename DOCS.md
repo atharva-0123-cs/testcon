@@ -1,7 +1,7 @@
 # Pika - Custom Container Engine
 
 Pika is a small, daemonless container manager written in Go. It owns image
-storage, container state, lifecycle, networking profiles, and observability, and
+storage, container state, lifecycle, and observability, and
 delegates execution to [`crun`](https://github.com/containers/crun) and
 monitoring to [`conmon`](https://github.com/containers/conmon).
 
@@ -22,24 +22,20 @@ Implemented:
 - Rootless and rootful lifecycle management.
 - `containers/storage` image and container layers (rootful overlay, rootless
   vfs with a private full copy), legacy snapshot migration, and named volumes.
-- Rootless pasta networking, DNS forwarding, port publishing, and named network
-  profiles.
-- cgroup v2 resource limits and rootless systemd/cgroupfs selection.
-- Capability control, `no_new_privs`, masked paths, rlimits, and a default
-  seccomp denylist.
+- `--net none` and `--net host`.
+- cgroup v2 resource limits.
+- `no_new_privs`, masked paths, and rlimits.
 - Restart policies, command health checks, and per-container supervision.
-- `stats`, JSON-lines `events`, formatted `inspect`, and systemd unit
-  generation.
+- `stats`, JSON-lines `events`, and formatted `inspect`.
 - Image metadata inspection and pruning.
 
 Not implemented or intentionally out of scope:
 
 - Pods, Kubernetes CRI, Docker-compatible REST API, and Compose.
 - Image building or registry push.
-- Rootful bridge/netavark networking.
-- Rootless shared L2 networking or direct container-to-container addressing.
-- LSM profiles (AppArmor/SELinux), custom seccomp profiles, and image-defined
-  health checks.
+- Bridge networking, port publishing, and named network profiles.
+- LSM profiles (AppArmor/SELinux), seccomp profiles, and image-defined health
+  checks.
 - Volume driver plug-ins, log rotation/logging drivers, checkpoint/restore, and
   daemon-managed auto-start.
 
@@ -59,7 +55,7 @@ conmon                         per-container monitor
   v
 crun                           OCI runtime, short-lived
   |
-  | clone/exec with namespaces, cgroups, mounts, seccomp
+  | clone/exec with namespaces, cgroups, mounts
   v
 container process
 ```
@@ -68,8 +64,6 @@ Optional processes:
 
 - `pika __supervise` is a hidden per-container helper used for restart policies
   and health checks. It is not a global daemon.
-- `pasta` and a short-lived shell network helper prepare rootless bridge
-  networking.
 
 `pika create` starts `conmon` with a create handshake and leaves the container
 created. `pika start` asks `crun` to start it. Detached `run` starts `conmon`,
@@ -88,8 +82,7 @@ lost, then streams stdio and waits for the exit code.
    image metadata such as entrypoint, command, environment, working directory,
    and user.
 4. Resolve binds and named volumes; create missing named volumes.
-5. Parse user mappings, cgroup manager, restart policy, health check, network
-   mode, DNS, and published ports.
+5. Parse restart policy, health check, and network mode.
 6. Write the internal spec to `<container-dir>/config.json` and save the initial
    `created` state.
 7. Generate the OCI bundle at `<container-dir>/bundle/config.json`.
@@ -105,7 +98,7 @@ lost, then streams stdio and waits for the exit code.
 - If the existing monitor is alive, `crun start` is called against the created
   runtime container.
 - If the monitor is gone, Pika stops any stale supervisor, cleans the old
-  network namespace and runtime state, recreates `conmon`, and starts again.
+  runtime state, recreates `conmon`, and starts again.
 - The state transitions to `running`, and a `start` event is recorded.
 
 Foreground `run` enters conmon's attach socket and returns the workload exit
@@ -126,9 +119,8 @@ and `SIGINT` also write the no-restart marker. The default signal is `SIGKILL`.
 The state is updated to `stopped` after `SIGKILL` or `SIGTERM`.
 
 `pika restart ID` writes a no-restart marker, stops a running container, stops
-the old supervisor, deletes stale crun state and network resources, resets the
-restart counter, removes the marker, records `restart`, and starts a new
-monitor.
+the old supervisor, deletes stale crun state, resets the restart counter,
+removes the marker, records `restart`, and starts a new monitor.
 
 `pika exec [-it] ID -- COMMAND [ARGS...]` runs a command in a running
 container through `crun exec`, optionally with TTY and stdin, and forwards the
@@ -139,8 +131,7 @@ command's exit status.
 `pika rm [-f] ID` refuses to remove a running container unless `--force` is
 used. Removal writes a no-restart marker, records `destroy`, force-kills a
 running workload when needed, deletes the crun container, unmounts storage,
-stops pasta, removes the netns handle, deletes bbolt state, and removes the
-container directory.
+deletes bbolt state, and removes the container directory.
 
 `ps`, `inspect`, `stats`, and `events` reconcile state. If a container is marked
 `running` but both its workload/init PID and monitor PID are gone, Pika marks it
@@ -154,23 +145,19 @@ converts it to an OCI Runtime Spec 1.0.2 `config.json`.
 
 - `Root.Path` is the absolute prepared rootfs.
 - `Process` carries argv, environment, working directory, UID/GID, TTY,
-  capabilities, `NoNewPrivileges`, OOM score adjustment, and rlimits.
+  `NoNewPrivileges`, OOM score adjustment, and rlimits.
 - Default rlimits are `RLIMIT_NOFILE=1024` and `RLIMIT_CORE=0`.
-- A user namespace is added when explicit UID/GID mappings are configured.
 - PID, IPC, UTS, mount, and cgroup namespaces are always requested.
-- A network namespace is requested unless `--net host` is used. Rootless bridge
-  containers receive a prepared netns path.
+- A network namespace is requested unless `--net host` is used.
 - Default mounts include `/proc`, a private `/dev` tmpfs, `/dev/pts`,
   `/dev/shm`, `/dev/mqueue`, `/tmp`, read-only `/sys`, and read-only
   `/sys/fs/cgroup`.
 - Bind mounts and named volumes are bind mounts into the prepared rootfs.
   Mount target files/directories are created beneath the rootfs safely.
-- `/etc/hostname`, `/etc/hosts`, and `/etc/resolv.conf` are generated. Bridge
-  DNS defaults to `169.254.1.1`.
+- `/etc/hostname`, `/etc/hosts`, and `/etc/resolv.conf` are generated from the
+  host.
 - cgroup resources are emitted from `--memory`, `--memory-swap`, `--cpus`,
   `--cpu-shares`, and `--pids-limit`.
-- The default seccomp denylist is attached unless
-  `--security-opt seccomp=unconfined` is used.
 - Device cgroup access is denied by default.
 - Annotations record the Pika container ID and name.
 
@@ -192,7 +179,7 @@ Overrides:
 - `PIKA_STORAGE_ROOT` changes the persistent storage root.
 - `PIKA_STORAGE_RUN_ROOT` changes the `containers/storage` runtime root.
 - `PIKA_STORAGE_DRIVER` overrides the graph driver (`vfs` or `overlay`).
-- `PIKA_CRUN`, `PIKA_CONMON`, and `PIKA_PASTA` select binaries.
+- `PIKA_CRUN` and `PIKA_CONMON` select binaries.
 
 Layout:
 
@@ -238,7 +225,7 @@ references unused by containers before pruning.
 State is stored in bbolt at `<state-root>/state.db` with a `containers` bucket.
 Legacy per-container `state.json` files are migrated when the database is first
 opened. State records include status, runtime IDs, PIDs, exit code, cgroup path,
-health fields, storage driver/paths, network handles, and timestamps.
+health fields, storage driver/paths, and timestamps.
 
 Statuses are `created`, `running`, and `stopped`.
 
@@ -254,12 +241,10 @@ Per-container directory:
 ├── sockets/           conmon sockets
 ├── exit/<id>          exit code
 ├── supervisor.log     restart/health helper log, when used
-├── no-restart         stop/remove/restart marker
-└── pasta.pid/.log     rootless bridge helper state, when used
+└── no-restart         stop/remove/restart marker
 ```
 
-The crun runtime root is `<state-root>/crun`. Network namespace handles live
-under `<state-root>/netns/<id>`. Lifecycle events are appended to
+The crun runtime root is `<state-root>/crun`. Lifecycle events are appended to
 `<state-root>/events.jsonl` with file locking. Event actions include `create`,
 `start`, `die`, `stop`, `kill`, `restart`, `restart-failed`, and `destroy`.
 
@@ -269,84 +254,37 @@ under `<state-root>/netns/<id>`. Lifecycle events are appended to
 |---|---|
 | `--net none` | new network namespace with loopback only |
 | `--net host` | no network namespace; share the host network |
-| `--net bridge` | rootless pasta networking with DNS and published ports |
-| `--network NAME` | named rootless bridge profile; implies bridge |
-
-Rootful `--net bridge`, `--network`, and port publishing on a non-bridge
-network are rejected.
-
-Rootless bridge setup runs conmon inside an unshared user and mount namespace.
-A short-lived shell helper then:
-
-1. creates a network namespace with `unshare --net`;
-2. starts `pasta --config-net` against that namespace;
-3. configures DNS forwarding at `169.254.1.1`;
-4. mounts the namespace handle under `<state-root>/netns/<id>`;
-5. execs conmon.
-
-Pasta handles published ports natively through its `-t`/`-u` rules, so there is
-no `rootlessport` helper. `-p/--publish` accepts
-`[hostIP:]hostPort:containerPort[/tcp|/udp]`. The netns handle and pasta process
-are removed with the container.
-
-Named networks are stored as JSON under
-`<storage-root>/networks/<name>.json`. They contain a name, driver (`pasta`),
-optional DNS servers, and creation time. The built-in `bridge` profile is
-always listed. A named network does not create a shared L2 segment; it does not
-provide direct container-to-container addressing. Use published ports, host
-networking, or an external network service instead.
-
-Rootless bridge networking requires `pasta`, `unshare`, `nsenter`, `ip`,
-`mount`, subordinate UID/GID ranges, and `newuidmap`/`newgidmap`.
 
 ## 8. Security and cgroups
 
 Security defaults:
 
-- Reduced capability set for rootful UID 0; non-root users start with no
-  capabilities. `--cap-add`/`--cap-drop` accept `ALL`.
 - `no_new_privs` is always set.
 - Masked paths include parts of `/proc` and `/sys`; additional paths are
   read-only.
-- Seccomp denylist blocks mount, namespace, tracing, keyring, BPF, io_uring,
-  and other high-risk syscalls. `clone3` returns `ENOSYS` for compatibility.
 - `RLIMIT_NOFILE=1024`, `RLIMIT_CORE=0`.
 - Private `/tmp`, `/dev/shm`, and `/dev` mounts.
 - Device cgroup access denied by default.
 - Read-only rootfs and read-only bind mounts are available.
 - OOM score adjustment is supported.
 
-Cgroup v2 selection:
+Cgroups:
 
-- Rootless containers use the user systemd cgroup manager when a session bus
-  and `/run/user/<uid>/systemd/private` are available.
-- Otherwise rootless mode uses cgroupfs; `crun` places the workload in the
-  current delegated cgroup.
 - Rootful mode uses `pika/<id>` by default.
-- `--cgroup-manager auto|cgroupfs|systemd` forces a mode. Systemd mode uses
-  `user.slice:pika:<id>` for rootless and `system.slice:pika:<id>` for rootful,
-  plus `conmon --systemd-cgroup` and `crun --systemd-cgroup`.
+- Rootless mode leaves the cgroup path empty; `crun` places the workload in the
+  current delegated cgroup.
 
 A memory limit defaults to no swap unless `--memory-swap` is set. CPU quota,
 CPU shares/weight, and pids limits map to OCI resources and are applied by
 `crun`.
 
-Known gaps: no LSM labeling, the seccomp policy is a denylist rather than a
-full allowlist, rootful custom mappings do not remap rootfs ownership, and
-resource limits depend on a delegated cgroup in rootless environments.
+Known gaps: no LSM labeling or seccomp policy, and resource limits depend on a
+delegated cgroup in rootless environments.
 
 ## 9. Rootless behavior
 
 Rootless state and storage use the invoking user's runtime and data
-directories. Rootless `--net bridge` and non-root container users use helper
-namespaces around conmon.
-
-Default rootless user-namespace handling is delegated to `crun`. Explicit
-`--uidmap`/`--gidmap` mappings are repeatable
-`containerID:hostID:size` entries. Both flags are required together and must
-cover the container user. Rootless mappings are translated into the outer
-helper namespace using `/etc/subuid` and `/etc/subgid` when a helper namespace
-is used; rootful mappings are written as host IDs.
+directories.
 
 Rootless image and container layers use the vfs driver;
 containers/storage overlay needs `CAP_SYS_ADMIN` in the current mount
@@ -415,32 +353,7 @@ passes.
 ./bin/pika inspect --format '{{json .}}' ID
 ```
 
-## 12. systemd units
-
-```sh
-./bin/pika generate systemd --name web
-./bin/pika generate systemd --files web
-```
-
-The container must already exist. The unit uses `Type=forking`, conmon's PID
-file, and Pika start/stop/reload commands. Without `--name`, the container ID is
-used as the reference. `--files` writes
-`pika-<sanitized-container-name>.service` in the current directory. Rootless
-units target `default.target`; rootful units target `multi-user.target`.
-
-Lingering is required for a rootless user manager to run without an active
-login:
-
-```sh
-loginctl enable-linger "$USER"
-```
-
-Generated units manage an existing container; they do not recreate one. The
-default state roots are runtime directories that are cleared on reboot, so
-these units are not a boot-time container-recreation mechanism. Container
-metadata must survive for `pika start` to work.
-
-## 13. CLI reference
+## 12. CLI reference
 
 ```text
 pika run [options] --rootfs DIR -- COMMAND [ARGS...]
@@ -484,13 +397,8 @@ pika volume create NAME
 pika volume ls
 pika volume inspect NAME
 pika volume rm [-f] NAME...
-pika network create [--dns IP] NAME
-pika network ls
-pika network inspect NAME
-pika network rm [-f] NAME...
 pika stats [--no-stream] [ID...]
 pika events [--since DURATION] [--until DURATION] [--follow]
-pika generate systemd [--name] [--files] ID...
 pika version
 pika help
 ```
@@ -500,7 +408,7 @@ top-level commands. `pika container ps` behaves like `pika ps`, and
 `pika image list` behaves like `pika images`. Running either group without a
 subcommand prints its available commands. Image listings use Podman-style
 repository, tag, image ID, age, and size columns; container listings use
-container ID, image, command, age, status, ports, and name columns.
+container ID, image, command, age, status, and name columns.
 
 Images can be referenced by a full reference, full digest, or unique digest
 prefix in commands that accept an image, including `run`, `create`, `image
@@ -520,7 +428,6 @@ Run/create options:
 | `--pids-limit N` | process limit |
 | `--mount SRC:DST[:ro]` | bind mount |
 | `-v, --volume SRC:DST[:ro]` | named volume or bind mount |
-| `--network NAME` | named rootless network profile; implies bridge |
 | `--restart POLICY` | `no`, `always`, `unless-stopped`, or `on-failure[:max]` |
 | `--health-cmd CMD` | command health check |
 | `--health-interval SEC` | health interval in seconds |
@@ -530,14 +437,8 @@ Run/create options:
 | `--no-healthcheck` | suppress a supplied health command |
 | `-e, --env KEY=VALUE` | environment variable |
 | `--user UID[:GID]` | numeric user inside the container |
-| `--cap-add`, `--cap-drop` | capability control, including `ALL` |
-| `--security-opt seccomp=unconfined` | disable the default seccomp filter |
 | `--oom-score-adj N` | OOM score adjustment |
-| `--uidmap`, `--gidmap` | repeatable `containerID:hostID:size` mappings |
-| `--cgroup-manager MGR` | `auto`, `cgroupfs`, or `systemd` |
-| `--net none\|host\|bridge` | network mode; bridge is rootless |
-| `-p, --publish SPEC` | publish `[hostIP:]hostPort:containerPort[/tcp\|udp]`; requires rootless bridge |
-| `--dns IP` | nameserver |
+| `--net none\|host` | network mode |
 | `--rootless` | run in rootless mode |
 | `-t, --tty` | allocate a pseudo-terminal |
 | `-i, --interactive` | keep stdin attached |
@@ -546,24 +447,21 @@ Run/create options:
 | `--read-only` | make the rootfs read-only |
 | `--stop-timeout SECONDS` | graceful stop budget |
 
-## 14. Testing and debugging
+## 13. Testing and debugging
 
 ```sh
 make test                  # unit tests, no privileges
 make check                 # vet, unit tests, build
 sudo make integration      # rootful integration suite
-make rootless-integration  # rootless pasta and manager suite
+make rootless-integration  # rootless suite
 ```
 
-The rootful suite has 23 cases and covers lifecycle, storage, volumes, network
-definitions, stats/events/formatted inspect, restart/health, systemd generation,
-image metadata, security limits, exec, and cleanup. It skips the PID-1 workload
-and rootful bridge cases.
+The rootful suite covers lifecycle, storage, volumes, stats/events/formatted
+inspect, restart/health, image metadata, security limits, exec, and cleanup. It
+skips the PID-1 workload.
 
-The rootless suite has 16 cases and covers pasta bridge DNS, port publishing,
-non-root `--user`, root chown, named volumes and networks, stats/events,
-restart/health, image metadata, seccomp, custom mappings, rootless cgroups, and
-cleanup.
+The rootless suite covers non-root `--user`, root chown, named volumes,
+stats/events, restart/health, image metadata, rootless cgroups, and cleanup.
 
 Useful checks:
 
@@ -577,54 +475,43 @@ cat /proc/<pid>/cgroup
 ./bin/pika inspect -f '{{.State.HealthLog}}' ID
 ```
 
-For rootless bridge failures, inspect `<container-dir>/pasta.log`; for
-restart/health failures, inspect `supervisor.log`, `inspect` health fields, and
-`State.HealthLog`.
+For restart/health failures, inspect `supervisor.log`, `inspect` health fields,
+and `State.HealthLog`.
 
-## 15. Troubleshooting
+## 14. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `crun not found` / `conmon not found` | missing dependency | install them or set `PIKA_CRUN`/`PIKA_CONMON` |
-| Rootless create fails with `newuidmap`/`newgidmap` | missing helper tools | install uidmap/subuid tooling |
-| Rootless bridge fails | pasta/tools missing, no subuid ranges, or helper failure | check `pasta.log`; verify pasta, unshare, nsenter, ip, and subordinate ranges |
-| `rootful bridge networking is not supported` | rootful bridge requested | use rootless mode, `--net none`, or `--net host` |
-| `publishing ports requires --net bridge` | `-p` used with another mode | use `--net bridge` or remove `-p` |
 | Container exits immediately after `start` | workload failure or stale crun state | run foreground, check `container.log`, recreate with `pika rm` then `run` |
 | `stop` leaves the container running | workload ignores `SIGTERM` and timed out | inspect logs; use `kill`/`rm -f` |
 | State says `running` but no process exists | monitor or host failure | any `ps`/`inspect` reconciles; remove stale state with `rm -f` |
 | Volume permission denied | `_data` is owned by container root or mode `0755` | adjust ownership in the image or use a non-root mapping that can write |
-| cgroup limits not applied | rootless cgroup not delegated | enable user systemd delegation or run rootful |
+| cgroup limits not applied | rootless cgroup not delegated | enable cgroup delegation or run rootful |
 | health stays `starting` | start period not elapsed or command failing | inspect `.State.HealthLog` and container logs |
-| systemd unit fails at boot | metadata cleared from the runtime state root, or no lingering | units do not recreate containers; use a persistent `PIKA_ROOT` and enable lingering where needed |
 
-## 16. Roadmap
+## 15. Roadmap
 
 - Replace the in-tree registry client with go-containerregistry.
-- Add LSM labeling and custom seccomp profiles.
-- Improve rootless network isolation and shared-L2 support without a daemon.
+- Add LSM labeling and seccomp profiles.
+- Add bridge networking and port publishing without a daemon.
 - Add pods, a Compose subset, and a Docker-compatible REST API.
 - Add image building/push if required.
 - Add checkpoint/restore via CRIU.
 
-Rootful bridge networking remains intentionally out of scope.
-
-## 17. Glossary
+## 16. Glossary
 
 - **OCI bundle:** a rootfs plus a `config.json` describing how to run it.
 - **crun:** the OCI runtime that creates and starts the container.
 - **conmon:** the per-container monitor that owns stdio, logs, attach, and exit
   status.
 - **`__supervise`:** Pika's hidden per-container restart/health helper.
-- **pasta:** rootless networking and port-forwarding helper.
 - **image layer:** flattened `containers/storage` rootfs shared by containers;
   legacy extracted snapshots are migrated into it lazily.
 - **container layer:** a writable `containers/storage` layer; overlay uses the
   image layer as a copy-on-write parent, while rootless vfs holds a private full
   copy.
 - **named volume:** persistent data under `<storage-root>/volumes/<name>/_data`.
-- **named network:** stored rootless pasta/DNS profile, not a shared L2
-  segment.
 
 ## References
 
@@ -632,5 +519,4 @@ Rootful bridge networking remains intentionally out of scope.
 - OCI runtime specification: <https://github.com/opencontainers/runtime-spec>
 - crun: <https://github.com/containers/crun>
 - conmon: <https://github.com/containers/conmon>
-- pasta: <https://passt.top/>
 - cgroup v2: <https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html>

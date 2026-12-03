@@ -50,10 +50,6 @@ type State struct {
 	HealthFailing int       `json:"healthFailing,omitempty"`
 	HealthLast    time.Time `json:"healthLast,omitempty"`
 	HealthLog     string    `json:"healthLog,omitempty"`
-	VethHost      string    `json:"vethHost,omitempty"`
-	NetIP         string    `json:"netIP,omitempty"`
-	NetNS         string    `json:"netNS,omitempty"`
-	PastaPID      int       `json:"pastaPid,omitempty"`
 	StorageDriver string    `json:"storageDriver,omitempty"`
 	StorageRoot   string    `json:"storageRoot,omitempty"`
 	Snapshot      string    `json:"snapshot,omitempty"`
@@ -95,14 +91,8 @@ func PIDPath(dir string) string           { return filepath.Join(dir, "pid") }
 func ConmonPIDPath(dir string) string     { return filepath.Join(dir, "conmon.pid") }
 func ExitDir(dir string) string           { return filepath.Join(dir, "exit") }
 func SocketDir(dir string) string         { return filepath.Join(dir, "sockets") }
-
-// NetNSDir returns the directory holding persistent network namespace handles.
-func NetNSDir(root string) string { return filepath.Join(root, "netns") }
-
-// NetNSPath returns the network namespace handle for a container.
-func NetNSPath(root, id string) string { return filepath.Join(NetNSDir(root), id) }
-func ReadyPath(dir string) string      { return filepath.Join(dir, "ready") }
-func CgroupParent(root string) string  { return "pika" }
+func ReadyPath(dir string) string         { return filepath.Join(dir, "ready") }
+func CgroupParent(root string) string     { return "pika" }
 
 func dbPath(root string) string { return filepath.Join(root, dbFile) }
 
